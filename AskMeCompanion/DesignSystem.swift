@@ -1,0 +1,50 @@
+import SwiftUI
+
+enum CompanionDesign {
+    static let startBackground = Color(red: 0.984, green: 0.969, blue: 0.941)
+    static let startAccent = Color(red: 0.91, green: 0.64, blue: 0.24)
+    static let startText = Color(red: 0.23, green: 0.18, blue: 0.16)
+
+    static let listeningBackground = Color(red: 0.953, green: 0.941, blue: 0.98)
+    static let listeningAccent = Color(red: 0.55, green: 0.48, blue: 0.72)
+    static let listeningText = Color(red: 0.18, green: 0.15, blue: 0.25)
+
+    static let answerBackground = Color(red: 0.933, green: 0.957, blue: 0.933)
+    static let answerAccent = Color(red: 0.44, green: 0.64, blue: 0.48)
+    static let answerText = Color(red: 0.14, green: 0.19, blue: 0.15)
+
+    static let todayBackground = Color(red: 0.969, green: 0.949, blue: 0.91)
+    static let todayAccent = Color(red: 0.79, green: 0.48, blue: 0.29)
+    static let todayText = Color(red: 0.20, green: 0.16, blue: 0.12)
+
+    static let supportBackground = Color(red: 0.933, green: 0.957, blue: 0.976)
+    static let supportAccent = Color(red: 0.42, green: 0.58, blue: 0.72)
+
+    static let caregiverAccent = Color(red: 0.25, green: 0.31, blue: 0.55)
+    static let cornerRadius: CGFloat = 24
+    static let contentWidth: CGFloat = 720
+}
+
+struct CompanionCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.82), in: RoundedRectangle(cornerRadius: CompanionDesign.cornerRadius))
+    }
+}
+
+struct PrimaryActionStyle: ButtonStyle {
+    let color: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.title3.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .padding(.horizontal)
+            .foregroundStyle(.white)
+            .background(color.opacity(configuration.isPressed ? 0.75 : 1), in: RoundedRectangle(cornerRadius: 16))
+    }
+}

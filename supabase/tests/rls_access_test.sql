@@ -1,0 +1,546 @@
+begin;
+
+set local role postgres;
+create extension if not exists pgtap with schema extensions;
+set local search_path = public, extensions;
+select plan(50);
+
+insert into auth.users (id, email) values
+    ('a0000000-0000-0000-0000-000000000001', 'device-one@test.invalid'),
+    ('a0000000-0000-0000-0000-000000000002', 'caregiver-one@test.invalid'),
+    ('a0000000-0000-0000-0000-000000000003', 'unrelated@test.invalid'),
+    ('a0000000-0000-0000-0000-000000000004', 'revoked@test.invalid'),
+    ('a0000000-0000-0000-0000-000000000005', 'expired@test.invalid'),
+    ('a0000000-0000-0000-0000-000000000006', 'family@test.invalid'),
+    ('a0000000-0000-0000-0000-000000000007', 'admin@test.invalid');
+
+insert into public.user_profiles (user_id, display_name) values
+    ('a0000000-0000-0000-0000-000000000001', 'Resident device'),
+    ('a0000000-0000-0000-0000-000000000002', 'Caregiver'),
+    ('a0000000-0000-0000-0000-000000000003', 'Unrelated'),
+    ('a0000000-0000-0000-0000-000000000004', 'Revoked caregiver'),
+    ('a0000000-0000-0000-0000-000000000005', 'Expired caregiver'),
+    ('a0000000-0000-0000-0000-000000000006', 'Family member'),
+    ('a0000000-0000-0000-0000-000000000007', 'Administrator');
+
+insert into public.residents (id, display_name, timezone_identifier) values
+    ('b0000000-0000-0000-0000-000000000001', 'Resident One', 'America/New_York'),
+    ('b0000000-0000-0000-0000-000000000002', 'Resident Two', 'America/Chicago');
+
+insert into public.resident_access (user_id, resident_id, access_role) values
+    ('a0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000001', 'resident_device'),
+    ('a0000000-0000-0000-0000-000000000002', 'b0000000-0000-0000-0000-000000000001', 'caregiver'),
+    ('a0000000-0000-0000-0000-000000000006', 'b0000000-0000-0000-0000-000000000001', 'family'),
+    ('a0000000-0000-0000-0000-000000000007', 'b0000000-0000-0000-0000-000000000001', 'admin');
+
+insert into public.resident_access (
+    user_id, resident_id, access_role, status, revoked_at
+) values (
+    'a0000000-0000-0000-0000-000000000004',
+    'b0000000-0000-0000-0000-000000000001',
+    'caregiver',
+    'revoked',
+    now()
+);
+
+insert into public.resident_access (
+    user_id, resident_id, access_role, granted_at, expires_at
+) values (
+    'a0000000-0000-0000-0000-000000000005',
+    'b0000000-0000-0000-0000-000000000001',
+    'caregiver',
+    now() - interval '2 days',
+    now() - interval '1 day'
+);
+
+insert into public.registered_devices (
+    auth_user_id, resident_id, device_identifier_hash
+) values (
+    'a0000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    'test-device-one'
+);
+
+insert into public.events (
+    id, resident_id, event_type, starts_at, ends_at, timezone_identifier,
+    resident_summary, state, valid_until, resident_visible, completed, revision
+) values
+(
+    'c0000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    'meal', now() - interval '2 hours', now() - interval '1 hour',
+    'America/New_York', 'Confirmed breakfast', 'confirmed', now() + interval '1 day', true, true, 1
+),
+(
+    'c0000000-0000-0000-0000-000000000002',
+    'b0000000-0000-0000-0000-000000000001',
+    'visit', now() + interval '2 hours', now() + interval '3 hours',
+    'America/New_York', 'Draft visit', 'draft', now() + interval '1 day', true, false, 1
+),
+(
+    'c0000000-0000-0000-0000-000000000003',
+    'b0000000-0000-0000-0000-000000000002',
+    'meal', now(), now() + interval '1 hour',
+    'America/Chicago', 'Other resident meal', 'confirmed', now() + interval '1 day', true, false, 1
+),
+(
+    'c0000000-0000-0000-0000-000000000004',
+    'b0000000-0000-0000-0000-000000000001',
+    'activity', now() + interval '4 hours', now() + interval '5 hours',
+    'America/New_York', 'Activity awaiting confirmation', 'draft', now() + interval '1 day', true, false, 1
+);
+
+insert into public.confirmations (
+    event_id, resident_id, event_revision, source_type, source_display_name
+) values
+(
+    'c0000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    1, 'caregiver', 'Test caregiver'
+),
+(
+    'c0000000-0000-0000-0000-000000000003',
+    'b0000000-0000-0000-0000-000000000002',
+    1, 'caregiver', 'Other caregiver'
+);
+
+insert into public.answer_decisions (
+    id, resident_id, question, normalized_intent, outcome,
+    resident_text, internal_reason, data_as_of
+) values (
+    'd0000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    'Did I eat?', 'completed_meal', 'confirmed',
+    'Confirmed breakfast', 'exactMatch', now()
+);
+
+insert into public.decision_checks (
+    decision_id, sequence, verification_type, result, staff_detail
+) values (
+    'd0000000-0000-0000-0000-000000000001',
+    1, 'confirmation', 'passed', 'Test-only staff detail'
+);
+
+insert into public.help_requests (
+    id, idempotency_key, resident_id, question_summary
+) values (
+    'e0000000-0000-0000-0000-000000000001',
+    'e1000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    'Please help'
+);
+
+insert into public.help_recipients (
+    id, help_request_id, person_id, display_name, role, authorized, assignment_status
+) values
+(
+    'e2000000-0000-0000-0000-000000000001',
+    'e0000000-0000-0000-0000-000000000001',
+    'a0000000-0000-0000-0000-000000000002',
+    'Caregiver', 'caregiver', true, 'assigned'
+),
+(
+    'e2000000-0000-0000-0000-000000000002',
+    'e0000000-0000-0000-0000-000000000001',
+    'a0000000-0000-0000-0000-000000000006',
+    'Family member', 'family', false, 'candidate'
+);
+
+insert into public.notification_attempts (
+    id, help_request_id, help_recipient_id, provider, status, attempt_number
+) values (
+    'e3000000-0000-0000-0000-000000000001',
+    'e0000000-0000-0000-0000-000000000001',
+    'e2000000-0000-0000-0000-000000000001',
+    'test', 'pending', 1
+);
+
+insert into public.consent_records (
+    id, resident_id, consent_type, status, scope, recorded_by
+) values (
+    'f0000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    'photo', 'granted', 'test-photo',
+    'a0000000-0000-0000-0000-000000000007'
+);
+
+insert into public.media_authorizations (
+    id, resident_id, consent_record_id, storage_object_path, purpose, resident_visible
+) values (
+    'f1000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    'f0000000-0000-0000-0000-000000000001',
+    'test/resident-one/photo.jpg', 'test-photo', true
+);
+
+insert into public.audit_entries (
+    id, resident_id, actor_id, actor_display_name, action, summary
+) values (
+    'f3000000-0000-0000-0000-000000000001',
+    'b0000000-0000-0000-0000-000000000001',
+    'a0000000-0000-0000-0000-000000000002',
+    'Caregiver', 'test', 'Test audit entry'
+);
+
+set local role authenticated;
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000001';
+
+select results_eq(
+    $$select count(*) from public.user_profiles$$,
+    array[1::bigint],
+    'resident device reads only its own profile'
+);
+select results_eq(
+    $$select count(*) from public.resident_access$$,
+    array[1::bigint],
+    'resident device reads only its own access grant'
+);
+select results_eq(
+    $$select count(*) from public.registered_devices$$,
+    array[1::bigint],
+    'resident device reads only its own registration'
+);
+
+select results_eq(
+    $$select count(*) from public.residents$$,
+    array[1::bigint],
+    'resident device reads only its resident'
+);
+select results_eq(
+    $$select count(*) from public.events$$,
+    array[0::bigint],
+    'resident device cannot read raw events'
+);
+select results_eq(
+    $$select count(*) from public.resident_visible_events$$,
+    array[1::bigint],
+    'resident device reads only confirmed resident-safe events'
+);
+select results_eq(
+    $$select count(*) from public.confirmations$$,
+    array[1::bigint],
+    'resident device reads only its safe current confirmation'
+);
+select results_eq(
+    $$select count(*) from public.answer_decisions$$,
+    array[0::bigint],
+    'resident device cannot read staff decision records'
+);
+select results_eq(
+    $$select count(*) from public.help_requests$$,
+    array[1::bigint],
+    'resident device reads its help request status'
+);
+select results_eq(
+    $$select count(*) from public.event_revisions$$,
+    array[0::bigint],
+    'resident device cannot read event history'
+);
+select results_eq(
+    $$select count(*) from public.help_recipients$$,
+    array[1::bigint],
+    'resident device reads only authorized help recipients'
+);
+select results_eq(
+    $$select count(*) from public.notification_attempts$$,
+    array[0::bigint],
+    'resident device cannot read notification attempts'
+);
+select results_eq(
+    $$select count(*) from public.consent_records$$,
+    array[0::bigint],
+    'resident device cannot read consent records'
+);
+select results_eq(
+    $$select count(*) from public.media_authorizations$$,
+    array[0::bigint],
+    'resident device cannot read media authorizations'
+);
+select results_eq(
+    $$select count(*) from public.audit_entries$$,
+    array[0::bigint],
+    'resident device cannot read audit entries'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000002';
+
+select results_eq(
+    $$select count(*) from public.user_profiles$$,
+    array[1::bigint],
+    'caregiver reads only their own profile'
+);
+select results_eq(
+    $$select count(*) from public.resident_access$$,
+    array[1::bigint],
+    'caregiver reads only their own access grant'
+);
+select results_eq(
+    $$select count(*) from public.registered_devices$$,
+    array[0::bigint],
+    'caregiver cannot read resident-device registrations'
+);
+
+select results_eq(
+    $$select count(*) from public.residents$$,
+    array[1::bigint],
+    'caregiver reads only assigned resident'
+);
+select results_eq(
+    $$select count(*) from public.events$$,
+    array[3::bigint],
+    'caregiver reads assigned resident drafts and confirmed events'
+);
+select results_eq(
+    $$select count(*) from public.answer_decisions$$,
+    array[1::bigint],
+    'caregiver reads assigned resident decision records'
+);
+select results_eq(
+    $$select count(*) from public.decision_checks$$,
+    array[1::bigint],
+    'caregiver reads assigned resident decision checks'
+);
+select results_eq(
+    $$select count(*) from public.event_revisions$$,
+    array[3::bigint],
+    'caregiver reads assigned resident event history'
+);
+select results_eq(
+    $$select count(*) from public.confirmations$$,
+    array[1::bigint],
+    'caregiver reads assigned resident confirmations'
+);
+select results_eq(
+    $$select count(*) from public.help_requests$$,
+    array[1::bigint],
+    'caregiver reads assigned resident help requests'
+);
+select results_eq(
+    $$select count(*) from public.help_recipients$$,
+    array[2::bigint],
+    'caregiver reads assigned resident help recipients'
+);
+select results_eq(
+    $$select count(*) from public.notification_attempts$$,
+    array[1::bigint],
+    'caregiver reads assigned resident notification attempts'
+);
+select results_eq(
+    $$select count(*) from public.consent_records$$,
+    array[1::bigint],
+    'caregiver reads assigned resident consent records'
+);
+select results_eq(
+    $$select count(*) from public.media_authorizations$$,
+    array[1::bigint],
+    'caregiver reads assigned resident media authorizations'
+);
+select results_eq(
+    $$select count(*) from public.audit_entries$$,
+    array[1::bigint],
+    'caregiver reads assigned resident audit entries'
+);
+select results_eq(
+    $$insert into public.events (
+        resident_id, event_type, starts_at, ends_at, timezone_identifier,
+        resident_summary, state, valid_until, created_by
+      ) values (
+        'b0000000-0000-0000-0000-000000000001', 'activity', now(), now() + interval '1 hour',
+        'America/New_York', 'New draft activity', 'draft', now() + interval '1 day',
+        'a0000000-0000-0000-0000-000000000002'
+      ) returning state$$,
+    array['draft'::text],
+    'caregiver creates a draft for assigned resident'
+);
+select is_empty(
+    $$update public.events
+      set resident_summary = 'Unauthorized change',
+          revision = revision + 1,
+          updated_by = 'a0000000-0000-0000-0000-000000000002'
+      where resident_id = 'b0000000-0000-0000-0000-000000000002'
+      returning 1$$,
+    'caregiver cannot update another resident event'
+);
+select results_eq(
+    $$update public.events
+      set resident_summary = 'Corrected breakfast',
+          revision = revision + 1,
+          updated_by = 'a0000000-0000-0000-0000-000000000002'
+      where id = 'c0000000-0000-0000-0000-000000000001'
+        and revision = 1
+      returning revision$$,
+    array[2],
+    'caregiver updates with optimistic revision check'
+);
+select throws_ok(
+    $$update public.events
+      set resident_summary = 'Stale overwrite',
+          revision = 2,
+          updated_by = 'a0000000-0000-0000-0000-000000000002'
+      where id = 'c0000000-0000-0000-0000-000000000001'$$,
+    '40001',
+    null,
+    'stale event revision is rejected'
+);
+select throws_ok(
+    $$insert into public.answer_decisions (
+        resident_id, question, normalized_intent, outcome,
+        resident_text, internal_reason, data_as_of
+      ) values (
+        'b0000000-0000-0000-0000-000000000001', 'Forged?', 'forged',
+        'needsHuman', 'Forged', 'forged', now()
+      )$$,
+    '42501',
+    null,
+    'caregiver cannot forge a server decision'
+);
+select throws_ok(
+    $$insert into public.audit_entries (
+        resident_id, actor_display_name, action, summary
+      ) values (
+        'b0000000-0000-0000-0000-000000000001', 'Forged', 'forged', 'Forged audit'
+      )$$,
+    '42501',
+    null,
+    'caregiver cannot forge an audit entry'
+);
+select results_eq(
+    $$insert into public.confirmations (
+        event_id, resident_id, event_revision, source_type,
+        source_display_name, confirmed_by
+      ) values (
+        'c0000000-0000-0000-0000-000000000004',
+        'b0000000-0000-0000-0000-000000000001',
+        1, 'caregiver', 'Caregiver',
+        'a0000000-0000-0000-0000-000000000002'
+      ) returning confirmed_by$$,
+    array['a0000000-0000-0000-0000-000000000002'::uuid],
+    'caregiver confirms an assigned resident event'
+);
+select results_eq(
+    $$update public.confirmations
+      set revoked_at = now(),
+          revoked_by = 'a0000000-0000-0000-0000-000000000002',
+          revocation_reason = 'Test correction'
+      where event_id = 'c0000000-0000-0000-0000-000000000004'
+      returning revoked_by$$,
+    array['a0000000-0000-0000-0000-000000000002'::uuid],
+    'caregiver revokes an assigned resident confirmation'
+);
+select throws_ok(
+    $$insert into public.consent_records (
+        resident_id, consent_type, status, scope, recorded_by
+      ) values (
+        'b0000000-0000-0000-0000-000000000001',
+        'notification', 'granted', 'forged',
+        'a0000000-0000-0000-0000-000000000002'
+      )$$,
+    '42501',
+    null,
+    'caregiver cannot create consent records without admin access'
+);
+select throws_ok(
+    $$insert into public.media_authorizations (
+        resident_id, consent_record_id, storage_object_path, purpose
+      ) values (
+        'b0000000-0000-0000-0000-000000000001',
+        'f0000000-0000-0000-0000-000000000001',
+        'test/forged.jpg', 'forged'
+      )$$,
+    '42501',
+    null,
+    'caregiver cannot create media authorization without admin access'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000003';
+select results_eq(
+    $$select count(*) from public.residents$$,
+    array[0::bigint],
+    'unrelated authenticated user reads no residents'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000004';
+select results_eq(
+    $$select count(*) from public.events$$,
+    array[0::bigint],
+    'revoked caregiver reads no events'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000005';
+select results_eq(
+    $$select count(*) from public.events$$,
+    array[0::bigint],
+    'expired caregiver reads no events'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000006';
+select results_eq(
+    $$select count(*) from public.residents$$,
+    array[1::bigint],
+    'family member may read assigned resident identity'
+);
+select results_eq(
+    $$select count(*) from public.events$$,
+    array[0::bigint],
+    'family role cannot read caregiver event records'
+);
+select throws_ok(
+    $$insert into public.events (
+        resident_id, event_type, starts_at, ends_at, timezone_identifier,
+        resident_summary, state, valid_until, created_by
+      ) values (
+        'b0000000-0000-0000-0000-000000000001',
+        'activity', now(), now() + interval '1 hour',
+        'America/New_York', 'Unauthorized family event', 'draft',
+        now() + interval '1 day',
+        'a0000000-0000-0000-0000-000000000006'
+      )$$,
+    '42501',
+    null,
+    'family role cannot create event drafts'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000007';
+select results_eq(
+    $$insert into public.consent_records (
+        id, resident_id, consent_type, status, scope, recorded_by
+      ) values (
+        'f0000000-0000-0000-0000-000000000002',
+        'b0000000-0000-0000-0000-000000000001',
+        'notification', 'granted', 'care-team',
+        'a0000000-0000-0000-0000-000000000007'
+      ) returning status$$,
+    array['granted'::text],
+    'admin creates consent for an assigned resident'
+);
+select results_eq(
+    $$update public.consent_records
+      set scope = 'updated-care-team'
+      where id = 'f0000000-0000-0000-0000-000000000002'
+      returning scope$$,
+    array['updated-care-team'::text],
+    'admin updates consent for an assigned resident'
+);
+select results_eq(
+    $$insert into public.media_authorizations (
+        id, resident_id, consent_record_id, storage_object_path, purpose
+      ) values (
+        'f1000000-0000-0000-0000-000000000002',
+        'b0000000-0000-0000-0000-000000000001',
+        'f0000000-0000-0000-0000-000000000002',
+        'test/admin-photo.jpg', 'care-team'
+      ) returning purpose$$,
+    array['care-team'::text],
+    'admin creates media authorization for an assigned resident'
+);
+select results_eq(
+    $$update public.media_authorizations
+      set purpose = 'updated-care-team'
+      where id = 'f1000000-0000-0000-0000-000000000002'
+      returning purpose$$,
+    array['updated-care-team'::text],
+    'admin updates media authorization for an assigned resident'
+);
+
+select * from finish();
+rollback;

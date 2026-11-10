@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AskMeServiceEnvironment</key>
+	<string>development</string>
+	<key>SupabaseAnonKey</key>
+	<string>sb_publishable_eYmoVDHuvQmgVEyemHbAbw_UeUGBAMe</string>
+	<key>SupabaseURL</key>
+	<string>https://nusyutdixfpfaiprvxow.supabase.co</string>
+</dict>
+</plist>

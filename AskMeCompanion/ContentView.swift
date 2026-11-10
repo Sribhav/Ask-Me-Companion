@@ -1,17 +1,34 @@
 import SwiftUI
-import Playgrounds
 
 struct ContentView: View {
+    @Bindable var model: AppModel
+    let mode: AppMode
+
     var body: some View {
-        Text("Hello, world!")
-            .padding()
+        switch mode {
+        case .resident:
+            ResidentRootView(model: model)
+        case .caregiver:
+            CaregiverRootView(model: model)
+        }
     }
 }
 
-#Preview {
-    ContentView()
+@MainActor
+private enum PreviewFactory {
+    static func model() -> AppModel {
+        do {
+            return AppModel(service: try LocalCompanionService(inMemory: true))
+        } catch {
+            fatalError("Unable to create preview database: \(error)")
+        }
+    }
 }
 
-#Playground {
-    _ = 1 + 2
+#Preview("Resident") {
+    ContentView(model: PreviewFactory.model(), mode: .resident)
+}
+
+#Preview("Caregiver") {
+    ContentView(model: PreviewFactory.model(), mode: .caregiver)
 }
