@@ -8,7 +8,7 @@ struct MyApp: App {
 
     init() {
         do {
-            let configuration = try AppConfiguration.load()
+            let configuration = try AppConfiguration.loadForCurrentProcess()
             let service = try AppDependencyFactory.makeService(configuration: configuration)
             _model = State(initialValue: AppModel(service: service))
             startupError = nil

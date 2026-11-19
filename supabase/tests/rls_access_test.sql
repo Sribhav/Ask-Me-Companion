@@ -3,7 +3,13 @@ begin;
 set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(50);
+select plan(60);
+
+select results_eq(
+    $$select count(*) from storage.buckets where id = 'event-photos' and not public and file_size_limit = 5242880$$,
+    array[1::bigint],
+    'event photo bucket is private and limited to 5 MB'
+);
 
 insert into auth.users (id, email) values
     ('a0000000-0000-0000-0000-000000000001', 'device-one@test.invalid'),
@@ -27,11 +33,13 @@ insert into public.residents (id, display_name, timezone_identifier) values
     ('b0000000-0000-0000-0000-000000000001', 'Resident One', 'America/New_York'),
     ('b0000000-0000-0000-0000-000000000002', 'Resident Two', 'America/Chicago');
 
-insert into public.resident_access (user_id, resident_id, access_role) values
-    ('a0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000001', 'resident_device'),
-    ('a0000000-0000-0000-0000-000000000002', 'b0000000-0000-0000-0000-000000000001', 'caregiver'),
-    ('a0000000-0000-0000-0000-000000000006', 'b0000000-0000-0000-0000-000000000001', 'family'),
-    ('a0000000-0000-0000-0000-000000000007', 'b0000000-0000-0000-0000-000000000001', 'admin');
+insert into public.resident_access (
+    user_id, resident_id, access_role, status, accepted_at, capabilities
+) values
+    ('a0000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000001', 'resident_device', 'active', now(), array['view_timeline']),
+    ('a0000000-0000-0000-0000-000000000002', 'b0000000-0000-0000-0000-000000000001', 'caregiver', 'active', now(), array['view_timeline', 'prepare_drafts', 'confirm_information', 'manage_help_requests']),
+    ('a0000000-0000-0000-0000-000000000006', 'b0000000-0000-0000-0000-000000000001', 'family', 'active', now(), array['view_timeline']),
+    ('a0000000-0000-0000-0000-000000000007', 'b0000000-0000-0000-0000-000000000001', 'admin', 'active', now(), array['view_timeline', 'prepare_drafts', 'confirm_information', 'manage_help_requests', 'administer_access']);
 
 insert into public.resident_access (
     user_id, resident_id, access_role, status, revoked_at
@@ -44,13 +52,17 @@ insert into public.resident_access (
 );
 
 insert into public.resident_access (
-    user_id, resident_id, access_role, granted_at, expires_at
+    user_id, resident_id, access_role, status, granted_at, accepted_at, expires_at,
+    capabilities
 ) values (
     'a0000000-0000-0000-0000-000000000005',
     'b0000000-0000-0000-0000-000000000001',
     'caregiver',
+    'active',
     now() - interval '2 days',
-    now() - interval '1 day'
+    now() - interval '2 days',
+    now() - interval '1 day',
+    array['view_timeline']
 );
 
 insert into public.registered_devices (
@@ -340,6 +352,20 @@ select results_eq(
     array[1::bigint],
     'caregiver reads assigned resident audit entries'
 );
+select ok(
+    private.has_resident_capability(
+        'b0000000-0000-0000-0000-000000000001',
+        'prepare_drafts'
+    ),
+    'caregiver receives explicitly granted draft capability'
+);
+select ok(
+    not private.has_resident_capability(
+        'b0000000-0000-0000-0000-000000000001',
+        'administer_access'
+    ),
+    'caregiver does not inherit administrator capability from role'
+);
 select results_eq(
     $$insert into public.events (
         resident_id, event_type, starts_at, ends_at, timezone_identifier,
@@ -403,6 +429,45 @@ select throws_ok(
     '42501',
     null,
     'caregiver cannot forge an audit entry'
+);
+select results_eq(
+    $$select public.confirm_event_draft(
+        'c0000000-0000-0000-0000-000000000002',
+        1
+      )$$,
+    array[2],
+    'caregiver atomically confirms the exact draft revision'
+);
+select results_eq(
+    $$insert into public.events (
+        id, resident_id, event_type, starts_at, ends_at, timezone_identifier,
+        resident_summary, state, valid_until, created_by
+      ) values (
+        'c0000000-0000-0000-0000-000000000005',
+        'b0000000-0000-0000-0000-000000000001',
+        'call', now() - interval '2 hours', now() - interval '1 hour',
+        'America/New_York', 'Expired draft call', 'draft', now() - interval '1 minute',
+        'a0000000-0000-0000-0000-000000000002'
+      ) returning state$$,
+    array['draft'::text],
+    'caregiver creates an expired draft for confirmation safety test'
+);
+select throws_ok(
+    $$select public.confirm_event_draft(
+        'c0000000-0000-0000-0000-000000000005',
+        1
+      )$$,
+    '22023',
+    'event is stale',
+    'expired draft cannot be confirmed'
+);
+select results_eq(
+    $$select public.complete_event(
+        'c0000000-0000-0000-0000-000000000002',
+        2
+      )$$,
+    array[3],
+    'caregiver atomically completes and re-confirms an event'
 );
 select results_eq(
     $$insert into public.confirmations (
@@ -481,8 +546,25 @@ select results_eq(
 );
 select results_eq(
     $$select count(*) from public.events$$,
+    array[2::bigint],
+    'family timeline capability reads only current confirmed resident-visible events'
+);
+select results_eq(
+    $$select count(*) from public.event_revisions$$,
     array[0::bigint],
-    'family role cannot read caregiver event records'
+    'family timeline capability cannot read raw event revision history'
+);
+select results_eq(
+    $$select count(*) from public.answer_decisions$$,
+    array[0::bigint],
+    'family timeline grant cannot read staff decision history'
+);
+select ok(
+    not private.has_resident_capability(
+        'b0000000-0000-0000-0000-000000000001',
+        'manage_help_requests'
+    ),
+    'family timeline grant does not include help-request management'
 );
 select throws_ok(
     $$insert into public.events (
@@ -523,10 +605,11 @@ select results_eq(
 );
 select results_eq(
     $$insert into public.media_authorizations (
-        id, resident_id, consent_record_id, storage_object_path, purpose
+        id, resident_id, event_id, consent_record_id, storage_object_path, purpose
       ) values (
         'f1000000-0000-0000-0000-000000000002',
         'b0000000-0000-0000-0000-000000000001',
+        'c0000000-0000-0000-0000-000000000001',
         'f0000000-0000-0000-0000-000000000002',
         'test/admin-photo.jpg', 'care-team'
       ) returning purpose$$,

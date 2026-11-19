@@ -35,6 +35,7 @@ final class EventRecord {
     var wasCompleted: Bool
     var revision: Int
     var revokedAt: Date?
+    var correctionOfEventID: UUID?
 
     init(
         id: UUID,
@@ -51,7 +52,8 @@ final class EventRecord {
         isResidentVisible: Bool,
         wasCompleted: Bool,
         revision: Int = 1,
-        revokedAt: Date? = nil
+        revokedAt: Date? = nil,
+        correctionOfEventID: UUID? = nil
     ) {
         self.id = id
         self.residentID = residentID
@@ -68,6 +70,7 @@ final class EventRecord {
         self.wasCompleted = wasCompleted
         self.revision = revision
         self.revokedAt = revokedAt
+        self.correctionOfEventID = correctionOfEventID
     }
 }
 

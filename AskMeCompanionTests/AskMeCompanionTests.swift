@@ -9,6 +9,34 @@ struct AskMeCompanionTests {
     }
 
     @Test
+    func explicitAppModeIsRetainedForManualRelaunch() throws {
+        let suiteName = "AppModeTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(AppMode.resolve(arguments: ["AskMeCompanion", "-appMode", "caregiver"], defaults: defaults) == .caregiver)
+        #expect(AppMode.resolve(arguments: ["AskMeCompanion"], defaults: defaults) == .caregiver)
+        #expect(AppMode.resolve(arguments: ["AskMeCompanion", "-appMode", "resident"], defaults: defaults) == .resident)
+        #expect(AppMode.resolve(arguments: ["AskMeCompanion"], defaults: defaults) == .resident)
+    }
+
+    @Test
+    func explicitServiceEnvironmentIsRetainedForManualRelaunch() throws {
+        let suiteName = "ServiceEnvironmentTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let debugLaunch = AppConfiguration.environmentForLaunch(
+            environment: ["ASKME_SERVICE_ENVIRONMENT": "local"],
+            defaults: defaults
+        )
+        let manualLaunch = AppConfiguration.environmentForLaunch(environment: [:], defaults: defaults)
+
+        #expect(debugLaunch["ASKME_SERVICE_ENVIRONMENT"] == "local")
+        #expect(manualLaunch["ASKME_SERVICE_ENVIRONMENT"] == "local")
+    }
+
+    @Test
     func confirmedLunchReturnsSourcedAnswerAndStoresVerification() async throws {
         let service = try makeService()
 
@@ -34,6 +62,39 @@ struct AskMeCompanionTests {
     }
 
     @Test
+    func staffDecisionHistoryIncludesUnresolvedReasonAndMatchedRecords() async throws {
+        let service = try makeService()
+
+        _ = try await service.ask("When is Beth coming?")
+        let history = try await service.decisionHistory()
+        let decision = try #require(history.first)
+
+        #expect(decision.question == "When is Beth coming?")
+        #expect(decision.needsResolution)
+        #expect(decision.reason == .unconfirmedFact)
+        #expect(!decision.matchedFactIDs.isEmpty)
+    }
+
+    @Test
+    func auditFiltersCombineActorAndActionWithoutChangingSourceHistory() throws {
+        let model = AppModel(service: try makeService())
+        let now = Date()
+        model.auditEntries = [
+            AuditEntry(id: UUID(), timestamp: now, actor: "Erica", action: "Confirmed event", summary: "Lunch"),
+            AuditEntry(id: UUID(), timestamp: now, actor: "Beth", action: "Created draft", summary: "Visit"),
+            AuditEntry(id: UUID(), timestamp: now, actor: "Erica", action: "Created draft", summary: "Call")
+        ]
+
+        model.auditActorFilter = "Erica"
+        model.auditActionFilter = "Created draft"
+
+        #expect(model.auditEntries.count == 3)
+        #expect(model.filteredAuditEntries.count == 1)
+        #expect(model.filteredAuditEntries.first?.summary == "Call")
+        #expect(model.availableAuditActors == ["Beth", "Erica"])
+    }
+
+    @Test
     func clinicalQuestionNeverGetsAutomatedAnswer() async throws {
         let service = try makeService()
 
@@ -55,7 +116,24 @@ struct AskMeCompanionTests {
         let requests = try await service.allHelpRequests()
 
         #expect(first.id == retry.id)
-        #expect(requests.count == 1)
+        #expect(requests.filter { $0.id == first.id }.count == 1)
+    }
+
+    @Test
+    func returningHomeClearsPreviousHelpRequestContext() async throws {
+        let model = AppModel(service: try makeService())
+        model.question = "When is Beth coming?"
+
+        model.requestHelp()
+        for _ in 0..<20 where !model.hasActiveHelpRequest {
+            await Task.yield()
+        }
+        #expect(model.hasActiveHelpRequest)
+
+        model.returnHome()
+
+        #expect(!model.hasActiveHelpRequest)
+        #expect(model.residentState == .idle)
     }
 
     @Test
@@ -64,7 +142,7 @@ struct AskMeCompanionTests {
         let facts = try await service.allFacts()
         let visit = try #require(facts.first { $0.type == .visit })
 
-        try await service.confirmFact(id: visit.id, caregiver: "Erica")
+        try await service.confirmFact(id: visit.id, expectedRevision: visit.revision, caregiver: "Erica")
         let answer = try await service.ask("When is Beth coming?")
         let audit = try await service.auditLog()
 
@@ -78,11 +156,99 @@ struct AskMeCompanionTests {
         let facts = try await service.allFacts()
         let lunch = try #require(facts.first { $0.type == .meal && $0.residentSummary.contains("Lunch") })
 
-        try await service.revokeFact(id: lunch.id, caregiver: "Erica")
+        try await service.transitionFact(
+            id: lunch.id,
+            expectedRevision: lunch.revision,
+            action: .revoke,
+            reason: "Incorrect information",
+            caregiver: "Erica"
+        )
         let answer = try await service.ask("When is lunch?")
+        let snapshot = try await service.residentSnapshot()
 
         #expect(answer.outcome == .needsHuman)
         #expect(answer.nextAction == .askPerson)
+        #expect(!snapshot.timeline.contains { $0.id == lunch.id })
+    }
+
+    @Test
+    func staleLifecycleTransitionIsRejected() async throws {
+        let service = try makeService()
+        let lunch = try #require(
+            try await service.allFacts().first { $0.type == .meal && $0.residentSummary.contains("Lunch") }
+        )
+
+        await #expect(throws: EventLifecycleError.conflict) {
+            try await service.transitionFact(
+                id: lunch.id,
+                expectedRevision: lunch.revision - 1,
+                action: .cancel,
+                reason: nil,
+                caregiver: "Erica"
+            )
+        }
+    }
+
+    @Test
+    func publishingCorrectionRevokesOriginalAndPreservesBothRecords() async throws {
+        let service = try makeService()
+        let original = try #require(
+            try await service.allFacts().first { $0.type == .meal && $0.residentSummary.contains("Lunch") }
+        )
+        var correction = CareFactDraft(
+            correctionOfEventID: original.id,
+            type: original.type,
+            start: original.start,
+            end: original.end,
+            residentSummary: "Lunch is at 12:30 in the dining room.",
+            residentDetail: original.residentDetail,
+            location: original.location,
+            validUntil: original.validUntil,
+            isResidentVisible: original.isResidentVisible,
+            wasCompleted: original.wasCompleted
+        )
+        correction.validUntil = max(correction.validUntil, correction.start)
+
+        try await service.saveDraft(correction)
+        let savedCorrection = try #require(
+            try await service.allFacts().first { $0.correctionOfEventID == original.id }
+        )
+        try await service.confirmFact(
+            id: savedCorrection.id,
+            expectedRevision: savedCorrection.revision,
+            caregiver: "Erica"
+        )
+        let facts = try await service.allFacts()
+        let answer = try await service.ask("When is lunch?")
+
+        #expect(facts.first { $0.id == original.id }?.state == .revoked)
+        #expect(facts.first { $0.id == savedCorrection.id }?.state == .confirmed)
+        #expect(facts.contains { $0.id == original.id })
+        #expect(facts.contains { $0.id == savedCorrection.id })
+        #expect(answer.outcome == .confirmed)
+        #expect(answer.residentText.contains("12:30"))
+    }
+
+    @Test
+    func completingConfirmedEventAdvancesRevisionAndWritesAudit() async throws {
+        let service = try makeService()
+        let lunch = try #require(
+            try await service.allFacts().first {
+                $0.type == .meal && $0.residentSummary.contains("Lunch") && !$0.wasCompleted
+            }
+        )
+
+        try await service.completeFact(
+            id: lunch.id,
+            expectedRevision: lunch.revision,
+            caregiver: "Erica"
+        )
+        let updated = try #require(try await service.allFacts().first { $0.id == lunch.id })
+        let audit = try await service.auditLog()
+
+        #expect(updated.wasCompleted)
+        #expect(updated.revision == lunch.revision + 1)
+        #expect(audit.contains { $0.action == "Completed event" && $0.summary == lunch.residentSummary })
     }
 
     @Test
@@ -234,6 +400,308 @@ struct AskMeCompanionTests {
     }
 
     @Test
+    func remoteModelRestoresRememberedDeviceSession() throws {
+        let credentials = InMemoryCredentialStore()
+        let sessionStore = AuthenticatedSessionStore(credentials: credentials)
+        try sessionStore.save(
+            AuthenticatedSession(
+                accessToken: "access-token",
+                refreshToken: "refresh-token",
+                expiresAt: Date().addingTimeInterval(3_600)
+            )
+        )
+        let url = try #require(URL(string: "https://example.supabase.co"))
+        let service = SupabaseCompanionService(
+            configuration: SupabaseConfiguration(
+                url: url,
+                anonKey: "public-test-key",
+                deviceEmail: nil,
+                devicePassword: nil
+            ),
+            sessionStore: sessionStore
+        )
+        let model = AppModel(service: service)
+
+        #expect(model.authenticationState == .checking)
+        model.restoreAuthentication()
+        #expect(model.authenticationState == .authenticated)
+    }
+
+    @Test
+    func remoteModelDeprovisioningClearsRememberedSession() throws {
+        let credentials = InMemoryCredentialStore()
+        let sessionStore = AuthenticatedSessionStore(credentials: credentials)
+        try sessionStore.save(
+            AuthenticatedSession(
+                accessToken: "access-token",
+                refreshToken: "refresh-token",
+                expiresAt: Date().addingTimeInterval(3_600)
+            )
+        )
+        let url = try #require(URL(string: "https://example.supabase.co"))
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathComponent("snapshot.json")
+        try FileManager.default.createDirectory(
+            at: cacheURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("cached resident data".utf8).write(to: cacheURL)
+        let service = SupabaseCompanionService(
+            configuration: SupabaseConfiguration(
+                url: url,
+                anonKey: "public-test-key",
+                deviceEmail: nil,
+                devicePassword: nil
+            ),
+            sessionStore: sessionStore,
+            snapshotCache: ResidentSnapshotCache(fileURL: cacheURL)
+        )
+        let model = AppModel(service: service)
+        model.restoreAuthentication()
+
+        model.signOut()
+
+        #expect(model.authenticationState == .signInRequired)
+        #expect(try sessionStore.load() == nil)
+        #expect(!FileManager.default.fileExists(atPath: cacheURL.path))
+    }
+
+    @Test
+    func remoteModelRequestsProvisioningWithoutRememberedSession() throws {
+        let url = try #require(URL(string: "https://example.supabase.co"))
+        let service = SupabaseCompanionService(
+            configuration: SupabaseConfiguration(
+                url: url,
+                anonKey: "public-test-key",
+                deviceEmail: nil,
+                devicePassword: nil
+            ),
+            sessionStore: AuthenticatedSessionStore(credentials: InMemoryCredentialStore())
+        )
+        let model = AppModel(service: service)
+
+        model.restoreAuthentication()
+
+        #expect(model.authenticationState == .signInRequired)
+    }
+
+    @Test
+    func localModelDoesNotRequireAuthentication() throws {
+        let model = AppModel(service: try makeService())
+
+        #expect(model.authenticationState == .notRequired)
+    }
+
+    @Test
+    func localCaregiverAccessIsResidentScopedAndCapabilityBased() async throws {
+        let service = try makeService()
+
+        let context = try await service.caregiverAccessContext()
+        let grant = try #require(context.grants.first)
+
+        #expect(context.profileDisplayName == "Erica")
+        #expect(grant.residentDisplayName == "Maggie")
+        #expect(grant.relationship == .caregiver)
+        #expect(grant.capabilities.contains(.prepareDrafts))
+        #expect(grant.capabilities.contains(.confirmInformation))
+        #expect(grant.capabilities.contains(.manageHelpRequests))
+        #expect(grant.isActive())
+    }
+
+    @Test
+    func confirmationPublishesOnlyThePreviewedDraftRevision() async throws {
+        let service = try makeService()
+        let access = try await service.caregiverAccessContext()
+        let grant = try #require(access.grants.first)
+        try service.selectCaregiverResident(grant.residentID)
+
+        let original = try #require(
+            try await service.allFacts().first { $0.type == .visit && $0.state == .draft }
+        )
+        var edit = CareFactDraft()
+        edit.eventID = original.id
+        edit.expectedRevision = original.revision
+        edit.type = original.type
+        edit.start = original.start
+        edit.end = original.end
+        edit.residentSummary = original.residentSummary + " Updated."
+        edit.residentDetail = original.residentDetail
+        edit.location = original.location
+        edit.validUntil = original.validUntil
+        edit.isResidentVisible = original.isResidentVisible
+        edit.wasCompleted = original.wasCompleted
+        try await service.saveDraft(edit)
+
+        do {
+            try await service.confirmFact(
+                id: original.id,
+                expectedRevision: original.revision,
+                caregiver: "Erica"
+            )
+            Issue.record("A stale confirmation preview should not publish.")
+        } catch {
+            #expect(error as? ConfirmationError == .conflict)
+        }
+
+        let latest = try #require(try await service.allFacts().first { $0.id == original.id })
+        try await service.confirmFact(
+            id: latest.id,
+            expectedRevision: latest.revision,
+            caregiver: "Erica"
+        )
+
+        let confirmed = try #require(try await service.allFacts().first { $0.id == original.id })
+        #expect(confirmed.state == .confirmed)
+        #expect(confirmed.revision == latest.revision + 1)
+        #expect(confirmed.confirmedBy == "Erica")
+    }
+
+    @Test
+    func caregiverCanCreateAndEditDraftWithoutPublishingIt() async throws {
+        let service = try makeService()
+        let access = try await service.caregiverAccessContext()
+        let grant = try #require(access.grants.first)
+        try service.selectCaregiverResident(grant.residentID)
+
+        var draft = CareFactDraft()
+        draft.type = .visit
+        draft.residentSummary = "Beth is visiting tomorrow."
+        draft.start = Date().addingTimeInterval(3_600)
+        draft.end = Date().addingTimeInterval(7_200)
+        draft.timeZoneIdentifier = "America/Los_Angeles"
+        draft.validUntil = Date().addingTimeInterval(86_400)
+        try await service.saveDraft(draft)
+
+        let created = try #require(
+            try await service.allFacts().first { $0.residentSummary == "Beth is visiting tomorrow." }
+        )
+        #expect(created.state == .draft)
+        #expect(created.timeZoneIdentifier == "America/Los_Angeles")
+        #expect(!(try await service.residentSnapshot().timeline.contains { $0.id == created.id }))
+
+        var edit = CareFactDraft()
+        edit.eventID = created.id
+        edit.expectedRevision = created.revision
+        edit.type = created.type
+        edit.start = created.start
+        edit.end = created.end
+        edit.timeZoneIdentifier = "America/New_York"
+        edit.residentSummary = "Beth is visiting after lunch tomorrow."
+        edit.validUntil = created.validUntil
+        edit.isResidentVisible = created.isResidentVisible
+        edit.wasCompleted = created.wasCompleted
+        try await service.saveDraft(edit)
+
+        let updated = try #require(try await service.allFacts().first { $0.id == created.id })
+        #expect(updated.residentSummary == "Beth is visiting after lunch tomorrow.")
+        #expect(updated.revision == created.revision + 1)
+        #expect(updated.timeZoneIdentifier == "America/New_York")
+
+        do {
+            try await service.saveDraft(edit)
+            Issue.record("A stale draft revision should not overwrite a newer edit.")
+        } catch {
+            #expect(error as? DraftSaveError == .conflict)
+        }
+    }
+
+    @Test
+    func changingDraftTimeZonePreservesWallClockComponents() throws {
+        let losAngeles = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let newYork = try #require(TimeZone(identifier: "America/New_York"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = losAngeles
+        let original = try #require(calendar.date(from: DateComponents(
+            year: 2026,
+            month: 11,
+            day: 18,
+            hour: 14,
+            minute: 30
+        )))
+
+        let converted = AppModel.date(
+            preservingWallClockOf: original,
+            from: losAngeles,
+            to: newYork
+        )
+        calendar.timeZone = newYork
+        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: converted)
+
+        #expect(components.year == 2026)
+        #expect(components.month == 11)
+        #expect(components.day == 18)
+        #expect(components.hour == 14)
+        #expect(components.minute == 30)
+    }
+
+    @Test
+    func caregiverSelectionRejectsResidentsOutsideActiveGrants() async throws {
+        let service = try makeService()
+        let context = try await service.caregiverAccessContext()
+        let grant = try #require(context.grants.first)
+
+        try service.selectCaregiverResident(grant.residentID)
+        #expect(throws: CaregiverSelectionError.residentNotFound) {
+            try service.selectCaregiverResident(UUID())
+        }
+    }
+
+    @Test
+    func expiredResidentAccessGrantIsInactive() {
+        let grant = ResidentAccessGrant(
+            id: UUID(),
+            residentID: UUID(),
+            residentDisplayName: "Maggie",
+            relationship: .family,
+            capabilities: [.viewTimeline],
+            grantedAt: Date().addingTimeInterval(-7_200),
+            expiresAt: Date().addingTimeInterval(-3_600)
+        )
+
+        #expect(!grant.isActive())
+    }
+
+    @Test
+    func familyTimelineIncludesOnlyCurrentResidentVisibleConfirmedFacts() {
+        let now = Date()
+        let residentID = UUID()
+        func fact(
+            summary: String,
+            state: FactState = .confirmed,
+            isVisible: Bool = true,
+            validUntil: Date
+        ) -> CareFact {
+            CareFact(
+                id: UUID(),
+                residentID: residentID,
+                type: .visit,
+                start: now.addingTimeInterval(3_600),
+                end: now.addingTimeInterval(7_200),
+                timeZoneIdentifier: TimeZone.current.identifier,
+                residentSummary: summary,
+                residentDetail: "Internal detail",
+                location: "Private location",
+                state: state,
+                confirmedBy: "Erica",
+                confirmedAt: now,
+                validUntil: validUntil,
+                isResidentVisible: isVisible,
+                wasCompleted: false
+            )
+        }
+
+        let visible = fact(summary: "Beth is visiting.", validUntil: now.addingTimeInterval(86_400))
+        let draft = fact(summary: "Unpublished visit", state: .draft, validUntil: now.addingTimeInterval(86_400))
+        let hidden = fact(summary: "Staff-only visit", isVisible: false, validUntil: now.addingTimeInterval(86_400))
+        let expired = fact(summary: "Old visit", validUntil: now.addingTimeInterval(-1))
+
+        let result = AppModel.residentSafeFacts(from: [expired, hidden, draft, visible], now: now)
+
+        #expect(result.map(\.id) == [visible.id])
+    }
+
+    @Test
     func speechEndpointRequiresVoiceBeforeSilenceCanFinish() {
         var detector = SpeechEndpointDetector()
         let start = Date()
@@ -346,6 +814,23 @@ struct AskMeCompanionTests {
 
         #expect(failure.kind == .authentication)
         #expect(failure.operation == .snapshot)
+    }
+
+    @Test
+    func authenticationErrorsProduceSpecificConnectionFailures() {
+        #expect(
+            AppModel.authenticationFailure(for: SupabaseServiceError.authenticationFailed)
+                == .invalidCredentials
+        )
+        #expect(
+            AppModel.authenticationFailure(for: URLError(.notConnectedToInternet))
+                == .offline
+        )
+        #expect(
+            AppModel.authenticationFailure(
+                for: SupabaseServiceError.server(status: 503, message: "Unavailable")
+            ) == .server
+        )
     }
 
     @Test

@@ -226,12 +226,45 @@ Tests must cover:
 - Backgrounding stops capture and safely restores the correct state on return.
 - Resident screens display no staff-only reason, audit detail, database identifier, or recipient information that is not authorized.
 
-## Milestone 5: Complete the Caregiver Workflow
+## Milestone 4.5: Establish User Accounts, Identity, and Access
+
+This milestone must be completed before the caregiver workflow in Milestone 5. Authentication alone is not authorization: resident, caregiver, and family access must be derived from explicit resident relationships and active grants rather than a client-selected or global role.
+
+### Account and invitation flows
+
+- Add Supabase Auth registration and sign-in for caregivers and family members.
+- Add caregiver- or administrator-assisted resident account and resident-device provisioning.
+- Define account recovery, invitation acceptance, sign-out, session refresh, and account deactivation behavior.
+- Keep development device credentials out of production builds and source control.
+- Do not grant resident access merely because a person created an account.
+
+### Roles, relationships, and capabilities
+
+- Link each authenticated identity to a profile.
+- Represent resident, caregiver, family, and administrator relationships as resident-scoped grants.
+- Support different capabilities per resident, including viewing timelines, preparing drafts, confirming information, managing help requests, and administering access.
+- Allow one person to hold different relationships or capabilities for different residents.
+- Record grant creation, acceptance, expiration, suspension, and revocation in the audit trail.
+- Keep resident-device authorization distinct from human user authorization.
+
+### Verification gate
+
+- A new account has no resident access until an authorized invitation or provisioning flow grants it.
+- Residents, caregivers, family members, administrators, and resident devices pass explicit allow-and-deny RLS tests.
+- Family capabilities can be narrower than caregiver capabilities.
+- Revoked, expired, suspended, unrelated, and wrong-role identities immediately lose access.
+- Account recovery and token refresh do not broaden the user’s resident grants.
+- Cross-resident access fails through both the Data API and Edge Functions.
+
+## Milestone 5: Complete the Caregiver and Family Workflow
+
+**Status: Complete as of November 18, 2026.** The caregiver and family flows use active resident-scoped grants and capabilities, preserve draft and correction history, enforce confirmation and optimistic concurrency, expose completed-event state, and keep family views resident-safe. Authorized event-photo upload is protected by active photo consent, a private size-limited bucket, server-side capability checks, expiring media authorization, and audit history. The verification suite covers the resident, caregiver, family, administrator, revoked, expired, and unrelated access boundaries.
 
 ### Event management
 
-- Add authenticated caregiver navigation and resident selection based on active grants.
-- Create, edit, correct, cancel, expire, and revoke events.
+- Add authenticated caregiver and family navigation with resident selection based on active grants.
+- Render actions from server-authorized capabilities rather than client-side role labels.
+- Create, edit, correct, cancel, expire, and revoke events only when the caller has the required resident-scoped capability.
 - Save new or materially edited events as drafts by default.
 - Show a deliberate confirmation preview before publishing resident-visible information.
 - Preserve correction and revocation history instead of overwriting audit evidence.
@@ -239,16 +272,19 @@ Tests must cover:
 - Support timezone-aware schedules and completed-event state.
 - Add authorized photo upload only after storage policies and consent checks are in place.
 
-### Staff visibility
+### Staff and family visibility
 
 - Add decision history with staff-only reasons and matched records.
+- Give family members only the resident-safe or explicitly authorized fields allowed by their grants.
+- Keep clinical, staff-only, audit, and internal decision fields unavailable to family accounts unless a specific policy authorizes them.
 - Add an unresolved-question queue.
 - Add audit filtering by resident, actor, action, and date.
 - Make conflicting and stale data visible to caregivers before confirmation.
 
 ### Verification gate
 
-- A caregiver can access only assigned residents.
+- A caregiver or family member can access only residents covered by active grants.
+- Each user sees and performs only the operations authorized by their resident-scoped capabilities.
 - A draft never appears as a confirmed resident answer.
 - Corrections change future answers while preserving the prior audit trail.
 - Competing edits generate a conflict instead of silently overwriting data.
@@ -342,20 +378,71 @@ Notification provider state must remain separate, for example:
 - Complete backup restore exercise.
 - Complete a staging rehearsal of resident question through caregiver acknowledgement.
 - Run on supported physical iPhones.
-- Conduct a small supervised pilot with representative residents and caregivers.
+- Conduct a small supervised pilot with representative residents, caregivers, and authorized family participants.
 - Record issues, owners, severity, and release-blocking status.
+
+## Milestone 8: Grounded Natural-Language Questions and Responses
+
+This milestone begins only after the Milestone 7 pilot gate is complete. Question examples and an offline evaluation set may be collected earlier, but production behavior must remain deterministic while the core safety, accessibility, authorization, and handoff workflows are being validated.
+
+The model may interpret language and compose wording from verified facts. It must not become the source of truth, receive database credentials, generate unrestricted SQL, bypass RLS, or decide independently whether information is safe to show.
+
+### Evaluation preparation
+
+- Build a de-identified evaluation set of realistic resident questions and paraphrases before enabling an LLM in production.
+- Include ambiguity, incomplete speech, repeated questions, unsupported requests, clinical questions, missing facts, stale facts, conflicts, revocations, and timezone rollover.
+- Define measurable intent accuracy, groundedness, privacy, latency, escalation, and availability thresholds.
+- Preserve the current deterministic classifier as a fallback and comparison baseline.
+
+### Structured question understanding
+
+- Have the model return a versioned, typed query plan rather than SQL.
+- Limit plans to an allowlist of supported intents and validated parameters, such as completed events, meal status, schedule, visit, call, and current location.
+- Reject unknown fields, invalid dates, unapproved intents, excessive ranges, and plans requiring clinical interpretation.
+- Resolve relative dates such as “today” using the resident’s authorized timezone on the server.
+- Treat model output as untrusted input and validate it before any data access.
+
+### Authorized query execution
+
+- Map each accepted query plan to a parameterized, server-owned database function or repository method.
+- Apply the caller’s identity, resident-scoped grants, device registration, and RLS to every operation.
+- Continue deterministic checks for confirmation, visibility, completion, freshness, revocation, expiration, and conflicts.
+- Distinguish evidence such as “breakfast was served” from stronger claims such as “the resident ate breakfast.”
+- Return only a resident-safe verified-facts envelope to the response composer.
+- Do not expose table names, arbitrary joins, staff-only columns, raw audit data, or unrestricted text-to-SQL capability to the model.
+
+### Grounded response composition
+
+- Initially keep controlled response templates while evaluating model-based question understanding independently.
+- Add model-written resident wording only after structured intent performance meets the evaluation thresholds.
+- Constrain response composition to the verified-facts envelope and approved safety instructions.
+- Preserve confirmation provenance, freshness, honest uncertainty, and the existing human-handoff path.
+- Fall back to deterministic templates when the model is unavailable, slow, produces invalid output, or fails a safety check.
+- Store model version, prompt version, query-plan version, verified source references, and response outcome in staff-only audit records without exposing hidden reasoning to residents.
+
+### Verification gate
+
+- The model cannot execute or return arbitrary SQL.
+- Cross-resident, cross-role, prompt-injection, and data-exfiltration tests fail closed.
+- Generated answers contain no factual claim unsupported by the verified-facts envelope.
+- Draft, hidden, revoked, expired, conflicting, and clinical information never becomes a confident answer.
+- Model unavailability leaves the deterministic resident flow and human handoff operational.
+- Latency and accessibility remain acceptable on supported physical devices.
+- Offline and supervised evaluations meet the approved accuracy, groundedness, privacy, and escalation thresholds before rollout.
 
 ## Suggested Implementation Order
 
 1. Freeze resident-safe contracts and make the service asynchronous.
-2. Convert the schema into migrations and implement identity/RLS.
+2. Convert the schema into migrations and implement the initial device identity/RLS model.
 3. Build the snapshot and answer Edge Functions with backend tests.
 4. Add `SupabaseCompanionService`, caching, and failure-state UI.
-5. Complete caregiver event lifecycle and staff-only logs.
-6. Implement help routing, APNs delivery, acknowledgement, and fallback.
-7. Finish accessibility, UI automation, security review, and physical-device pilot.
+5. Complete Milestone 4.5 user accounts, invitations, resident relationships, capabilities, and authorization tests.
+6. Complete the caregiver and family event lifecycle and staff-only logs.
+7. Implement help routing, APNs delivery, acknowledgement, and fallback.
+8. Finish accessibility, UI automation, security review, and the physical-device pilot.
+9. After the pilot gate, introduce evaluated LLM question understanding and grounded response composition through typed query plans and server-owned query functions.
 
-This sequence intentionally establishes authorization and server-owned decisions before connecting production resident data.
+This sequence establishes identity and authorization before multi-user workflows, validates the deterministic product through a supervised pilot, and introduces nondeterministic model behavior only after the safety and reliability baseline is operating.
 
 ## Definition of Done
 
@@ -366,11 +453,16 @@ The implementation is complete when:
 - Unknown, stale, conflicting, clinical, and unavailable answers are handled explicitly.
 - A help request is idempotent, routed only to authorized recipients, and reports truthful status through acknowledgement or failure.
 - Caregivers can manage the full event and request lifecycle with preserved audit history.
-- Supabase authentication and RLS prevent cross-resident and cross-role access.
+- Authorized family members can use only the resident data and actions granted to their relationship.
+- Account creation alone grants no resident access.
+- Supabase authentication, resident-scoped grants, capabilities, and RLS prevent cross-resident and cross-role access.
 - Internal reasoning is available to authorized staff but absent from resident API payloads and views.
 - Offline, timeout, duplicate, revocation, conflict, and notification failure paths are tested.
 - Accessibility checks and critical XCUIAutomation flows pass.
-- The complete workflow succeeds in staging and on a physical iPhone.
+- The complete deterministic workflow succeeds in staging and on a physical iPhone.
+- After Milestone 8 is enabled, every model-written factual claim is grounded in a server-verified facts envelope and the deterministic fallback remains available.
+
+Milestones 1 through 7 define production and pilot readiness for the deterministic product. Milestone 8 is a post-pilot enhancement and is not required to validate the original resident, caregiver, family, and handoff workflows.
 
 ## Out of Scope for This Package
 
@@ -378,6 +470,8 @@ The implementation is complete when:
 - Live location or ETA maps
 - Sensor integrations
 - Automated medical interpretation or clinical advice
+- Unrestricted LLM-generated SQL or direct model access to the database
+- Model-generated answers that are not grounded in server-verified resident-safe facts
 - Jazz controls
 - Nonessential external photo enrichment
 

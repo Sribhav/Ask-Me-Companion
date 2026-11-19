@@ -2,6 +2,7 @@ import { withSupabase } from "npm:@supabase/server@1"
 import { authenticatedUserID, resolveResidentID } from "../_shared/auth.ts"
 import type { HelpRequestResponse } from "../_shared/contracts.ts"
 import { errorResponse, jsonResponse, readJSON, RequestError } from "../_shared/http.ts"
+import { dispatchHelpRequest } from "../_shared/help-delivery.ts"
 
 type CreateHelpRequestBody = {
   idempotencyKey?: string
@@ -36,7 +37,13 @@ export default {
         .eq("idempotency_key", body.idempotencyKey)
         .maybeSingle()
       if (existingError) throw existingError
-      if (existing) return jsonResponse(receipt(existing))
+      if (existing) {
+        if (existing.lifecycle === "created" || existing.lifecycle === "failed") {
+          const retryRecord = await deliveryRecord(context.supabaseAdmin, existing.id)
+          await dispatchHelpRequest(context.supabaseAdmin, retryRecord)
+        }
+        return jsonResponse(await currentReceipt(context.supabaseAdmin, existing.id))
+      }
 
       const { data: created, error: createError } = await context.supabaseAdmin
         .from("help_requests")
@@ -51,7 +58,11 @@ export default {
         .single()
       if (createError) throw createError
 
-      return jsonResponse(receipt(created), 201)
+      await dispatchHelpRequest(
+        context.supabaseAdmin,
+        await deliveryRecord(context.supabaseAdmin, created.id),
+      )
+      return jsonResponse(await currentReceipt(context.supabaseAdmin, created.id), 201)
     } catch (error) {
       if (error instanceof RequestError) {
         return errorResponse(error.code, error.message, error.status)
@@ -60,6 +71,26 @@ export default {
       return errorResponse("service_unavailable", "I couldn’t send the request yet.", 503)
     }
   }),
+}
+
+async function deliveryRecord(supabaseAdmin: any, requestID: string): Promise<any> {
+  const { data, error } = await supabaseAdmin
+    .from("help_requests")
+    .select("id, resident_id, question_summary, priority, lifecycle")
+    .eq("id", requestID)
+    .single()
+  if (error) throw error
+  return data
+}
+
+async function currentReceipt(supabaseAdmin: any, requestID: string): Promise<HelpRequestResponse> {
+  const { data, error } = await supabaseAdmin
+    .from("help_requests")
+    .select("id, lifecycle, created_at, sent_at, acknowledged_at, failure_reason")
+    .eq("id", requestID)
+    .single()
+  if (error) throw error
+  return receipt(data)
 }
 
 function isUUID(value: string): boolean {

@@ -2,7 +2,7 @@
 
 This directory contains the ordered database migration, fictional seed data, pgTAP security tests, and the first server-owned answer-service slice for Milestones 2 and 3.
 
-The policy suite contains 50 allow-and-deny assertions covering all 23 RLS policies, including resident-device, caregiver, family, administrator, revoked, expired, unrelated, and server-owned-record boundaries.
+The policy suite contains 60 allow-and-deny assertions, including resident-device, caregiver, family, administrator, revoked, expired, unrelated, private event-photo storage, and server-owned-record boundaries.
 
 The suite is designed to run against either local Supabase with `supabase test db --local` or the explicitly linked development project with `supabase test db --linked`. It assumes the `postgres` role only for test fixture setup, then switches to the application roles for every policy assertion.
 
@@ -14,6 +14,21 @@ The fictional seed contains Maggie's resident and timeline records only. Develop
 - `ask-resident-question` evaluates supported questions and persists the internal decision and checks.
 - `create-help-request` creates an idempotent help handoff.
 - `get-help-request-status` returns resident-safe lifecycle state.
+- `upload-event-photo` accepts authorized caregiver uploads only after validating resident-scoped capability and active photo consent, then creates an auditable media authorization for the private object.
+
+Help delivery uses the existing `help_recipients` and `notification_attempts`
+records. Configure an authenticated HTTPS provider webhook before deployment:
+
+```sh
+supabase secrets set HELP_NOTIFICATION_WEBHOOK_URL=https://notifications.example.com/help
+supabase secrets set HELP_NOTIFICATION_WEBHOOK_TOKEN=replace-with-a-provider-token
+```
+
+The webhook must return 2xx only after accepting the notification. It may return
+an `X-Provider-Message-ID` header for auditing. Provider acceptance advances the
+request to `sent`; it does not imply caregiver acknowledgement. Failed attempts
+are recorded, and repeating the same request idempotency key retries each
+recipient up to three times.
 
 All four functions resolve the resident from an active device grant. Administrative queries explicitly filter by that resident, while resident-readable data continues through RLS. Service credentials stay inside the function runtime.
 

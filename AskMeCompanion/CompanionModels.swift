@@ -4,13 +4,23 @@ enum AppMode: String {
     case resident
     case caregiver
 
+    private static let savedModeKey = "AskMeCompanion.appMode"
+
     static var current: AppMode {
-        let arguments = ProcessInfo.processInfo.arguments
+        resolve(arguments: ProcessInfo.processInfo.arguments, defaults: .standard)
+    }
+
+    static func resolve(arguments: [String], defaults: UserDefaults) -> AppMode {
         guard let index = arguments.firstIndex(of: "-appMode"),
               arguments.indices.contains(index + 1),
               let mode = AppMode(rawValue: arguments[index + 1].lowercased()) else {
-            return .resident
+            guard let savedMode = defaults.string(forKey: savedModeKey),
+                  let mode = AppMode(rawValue: savedMode) else {
+                return .resident
+            }
+            return mode
         }
+        defaults.set(mode.rawValue, forKey: savedModeKey)
         return mode
     }
 }
@@ -54,7 +64,17 @@ enum FactType: String, Codable, CaseIterable, Identifiable {
 enum FactState: String, Codable {
     case draft
     case confirmed
+    case cancelled
+    case expired
     case revoked
+}
+
+enum EventLifecycleAction: String, Codable, CaseIterable, Identifiable {
+    case cancel = "cancelled"
+    case expire = "expired"
+    case revoke = "revoked"
+
+    var id: Self { self }
 }
 
 struct CareFact: Identifiable, Codable, Equatable {
@@ -73,6 +93,32 @@ struct CareFact: Identifiable, Codable, Equatable {
     var validUntil: Date
     var isResidentVisible: Bool
     var wasCompleted: Bool
+    var revision: Int = 1
+    var correctionOfEventID: UUID?
+
+    var timeZone: TimeZone {
+        TimeZone(identifier: timeZoneIdentifier) ?? .current
+    }
+}
+
+struct ConfirmationReviewIssue: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case expired
+        case pastIncomplete
+        case overlapping
+    }
+
+    let kind: Kind
+    let relatedFactID: UUID?
+    let relatedSummary: String?
+
+    var id: String {
+        "\(String(describing: kind))-\(relatedFactID?.uuidString ?? "none")"
+    }
+
+    var preventsConfirmation: Bool {
+        kind == .expired
+    }
 }
 
 struct Prompt: Identifiable, Codable, Equatable {
@@ -206,14 +252,117 @@ struct AuditEntry: Identifiable, Codable, Equatable {
     let summary: String
 }
 
-struct CareFactDraft {
+enum AuditDateRange: String, CaseIterable, Identifiable, Equatable {
+    case all
+    case today
+    case sevenDays
+
+    var id: Self { self }
+}
+
+struct StaffDecisionHistoryItem: Identifiable, Codable, Equatable {
+    let id: UUID
+    let residentID: UUID
+    let question: String
+    let normalizedIntent: String
+    let outcome: AnswerOutcome
+    let reason: AnswerReason
+    let selectedFactID: UUID?
+    let matchedFactIDs: [UUID]
+    let residentText: String
+    let decidedAt: Date
+
+    var needsResolution: Bool { outcome == .needsHuman }
+}
+
+enum AccessRelationship: String, Codable, Equatable {
+    case residentDevice = "resident_device"
+    case caregiver
+    case family
+    case administrator = "admin"
+}
+
+enum ResidentCapability: String, Codable, CaseIterable, Hashable, Identifiable {
+    case viewTimeline = "view_timeline"
+    case prepareDrafts = "prepare_drafts"
+    case confirmInformation = "confirm_information"
+    case manageHelpRequests = "manage_help_requests"
+    case administerAccess = "administer_access"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .viewTimeline: "View timeline"
+        case .prepareDrafts: "Prepare drafts"
+        case .confirmInformation: "Confirm information"
+        case .manageHelpRequests: "Manage help requests"
+        case .administerAccess: "Administer access"
+        }
+    }
+}
+
+struct ResidentAccessGrant: Identifiable, Codable, Equatable {
+    let id: UUID
+    let residentID: UUID
+    let residentDisplayName: String
+    let relationship: AccessRelationship
+    let capabilities: Set<ResidentCapability>
+    let grantedAt: Date
+    let expiresAt: Date?
+
+    func isActive(at date: Date = Date()) -> Bool {
+        expiresAt.map { $0 > date } ?? true
+    }
+}
+
+struct CaregiverAccessContext: Codable, Equatable {
+    let profileDisplayName: String
+    let grants: [ResidentAccessGrant]
+}
+
+enum CaregiverSelectionError: Error, Equatable {
+    case residentNotFound
+}
+
+enum DraftSaveError: Error, Equatable {
+    case invalidDraft
+    case conflict
+}
+
+enum ConfirmationError: Error, Equatable {
+    case invalidState
+    case conflict
+}
+
+enum EventLifecycleError: Error, Equatable {
+    case invalidState
+    case conflict
+}
+
+enum EventPhotoUploadError: Error, Equatable {
+    case consentRequired
+    case invalidPhoto
+    case unauthorized
+    case unavailable
+}
+
+struct CareFactDraft: Equatable {
+    var eventID: UUID?
+    var expectedRevision: Int?
+    var correctionOfEventID: UUID?
     var type: FactType = .meal
     var start = Date()
     var end = Date().addingTimeInterval(3_600)
+    var timeZoneIdentifier = TimeZone.current.identifier
     var residentSummary = ""
     var residentDetail: String?
     var location: String?
     var validUntil = Date().addingTimeInterval(86_400)
     var isResidentVisible = true
     var wasCompleted = false
+
+    var timeZone: TimeZone {
+        TimeZone(identifier: timeZoneIdentifier) ?? .current
+    }
 }

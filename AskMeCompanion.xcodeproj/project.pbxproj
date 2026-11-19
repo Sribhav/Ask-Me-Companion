@@ -6,9 +6,20 @@
 	objectVersion = 90;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		64F7746130A53F8E0088C8E6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 000000000000000100000000;
+			remoteInfo = AskMeCompanion;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		000000000000000000000120 /* AskMeCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AskMeCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		645EA4893079B28F00D05722 /* AskMeCompanionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AskMeCompanionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		64F7746030A53ECB0088C8E6 /* AskMeCompanion.xctestplan */ = {isa = PBXFileReference; lastKnownFileType = text; path = AskMeCompanion.xctestplan; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -54,6 +65,7 @@
 		000000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
+				64F7746030A53ECB0088C8E6 /* AskMeCompanion.xctestplan */,
 				000000000000000000000010 /* AskMeCompanion */,
 				645EA48A3079B28F00D05722 /* AskMeCompanionTests */,
 				000000000000000000000020 /* Products */,
@@ -100,6 +112,9 @@
 			);
 			buildRules = (
 			);
+			dependencies = (
+				64F7746230A53F8E0088C8E6 /* PBXTargetDependency */,
+			);
 			fileSystemSynchronizedGroups = (
 				645EA48A3079B28F00D05722 /* AskMeCompanionTests */,
 			);
@@ -123,6 +138,7 @@
 					};
 					645EA4883079B28F00D05722 = {
 						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 000000000000000100000000;
 					};
 				};
 			};
@@ -171,6 +187,14 @@
 			);
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		64F7746230A53F8E0088C8E6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 000000000000000100000000 /* AskMeCompanion */;
+			targetProxy = 64F7746130A53F8E0088C8E6 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		000000000000000011000000 /* Debug configuration for PBXProject "AskMeCompanion" */ = {
@@ -415,7 +439,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AskMeCompanion.app/AskMeCompanion";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AskMeCompanion.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/AskMeCompanion";
 				XROS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Debug;
@@ -444,7 +468,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AskMeCompanion.app/AskMeCompanion";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AskMeCompanion.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/AskMeCompanion";
 				XROS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Release;

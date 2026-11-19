@@ -2,19 +2,35 @@ import Foundation
 import SwiftData
 
 @MainActor
+protocol DeviceAuthenticationService: AnyObject {
+    func hasStoredSession() throws -> Bool
+    func signIn(email: String, password: String) async throws
+    func requestPasswordReset(email: String) async throws
+    func signOut() throws
+}
+
+@MainActor
 protocol CompanionService: AnyObject {
     func residentSnapshot() async throws -> ResidentSnapshot
     func ask(_ question: String) async throws -> ResidentAnswer
     func createHelpRequest(question: String, idempotencyKey: UUID) async throws -> HelpRequestStatus
     func helpRequest(id: UUID) async throws -> HelpRequestStatus?
+    func caregiverAccessContext() async throws -> CaregiverAccessContext
+    func selectCaregiverResident(_ residentID: UUID) throws
     func allFacts() async throws -> [CareFact]
+    func decisionHistory() async throws -> [StaffDecisionHistoryItem]
     func saveDraft(_ draft: CareFactDraft) async throws
-    func confirmFact(id: UUID, caregiver: String) async throws
-    func revokeFact(id: UUID, caregiver: String) async throws
+    func confirmFact(id: UUID, expectedRevision: Int, caregiver: String) async throws
+    func completeFact(id: UUID, expectedRevision: Int, caregiver: String) async throws
+    func transitionFact(id: UUID, expectedRevision: Int, action: EventLifecycleAction, reason: String?, caregiver: String) async throws
     func allHelpRequests() async throws -> [HelpRequestStatus]
     func updateHelpRequest(id: UUID, lifecycle: HelpRequestLifecycle, response: String?) async throws
     func auditLog() async throws -> [AuditEntry]
     func restoreDemoData() async throws
+}
+
+protocol EventPhotoUploadingService: AnyObject {
+    func uploadEventPhoto(eventID: UUID, data: Data, mimeType: String) async throws
 }
 
 @MainActor
@@ -223,6 +239,29 @@ final class LocalCompanionService: CompanionService {
         try fetchHelpRequests().first(where: { $0.id == id }).map(helpStatus)
     }
 
+    func caregiverAccessContext() async throws -> CaregiverAccessContext {
+        CaregiverAccessContext(
+            profileDisplayName: "Erica",
+            grants: [
+                ResidentAccessGrant(
+                    id: stableUUID("50000000-0000-0000-0000-000000000001"),
+                    residentID: Self.residentID,
+                    residentDisplayName: "Maggie",
+                    relationship: .caregiver,
+                    capabilities: Set(ResidentCapability.allCases),
+                    grantedAt: Date(),
+                    expiresAt: nil
+                )
+            ]
+        )
+    }
+
+    func selectCaregiverResident(_ residentID: UUID) throws {
+        guard residentID == Self.residentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+    }
+
     func allFacts() async throws -> [CareFact] {
         let confirmations = try fetchConfirmations()
         let confirmationByEvent = Dictionary(uniqueKeysWithValues: confirmations.map { ($0.eventID, $0) })
@@ -231,30 +270,112 @@ final class LocalCompanionService: CompanionService {
             .compactMap { event in careFact(from: event, confirmation: confirmationByEvent[event.id]) }
     }
 
+    func decisionHistory() async throws -> [StaffDecisionHistoryItem] {
+        let checks = try context.fetch(FetchDescriptor<DecisionCheckRecord>())
+        let checksByDecision = Dictionary(grouping: checks, by: \.decisionID)
+        return try context.fetch(FetchDescriptor<DecisionRecord>())
+            .filter { $0.residentID == Self.residentID }
+            .sorted { $0.decidedAt > $1.decidedAt }
+            .compactMap { decision in
+                guard let outcome = AnswerOutcome(rawValue: decision.outcomeRawValue),
+                      let reason = AnswerReason(rawValue: decision.internalReasonRawValue) else {
+                    return nil
+                }
+                let matchedIDs = checksByDecision[decision.id, default: []]
+                    .flatMap { check in
+                        check.matchedRecordIDs
+                            .split(separator: ",")
+                            .compactMap { UUID(uuidString: String($0)) }
+                    }
+                return StaffDecisionHistoryItem(
+                    id: decision.id,
+                    residentID: decision.residentID,
+                    question: decision.question,
+                    normalizedIntent: decision.normalizedIntent,
+                    outcome: outcome,
+                    reason: reason,
+                    selectedFactID: decision.selectedEventID,
+                    matchedFactIDs: Array(Set(matchedIDs)),
+                    residentText: decision.residentText,
+                    decidedAt: decision.decidedAt
+                )
+            }
+    }
+
     func saveDraft(_ draft: CareFactDraft) async throws {
-        let event = EventRecord(
-            id: UUID(),
-            residentID: Self.residentID,
-            type: draft.type,
-            start: draft.start,
-            end: max(draft.start, draft.end),
-            timeZoneIdentifier: TimeZone.current.identifier,
-            residentSummary: draft.residentSummary,
-            residentDetail: draft.residentDetail,
-            location: draft.location,
-            state: .draft,
-            validUntil: draft.validUntil,
-            isResidentVisible: draft.isResidentVisible,
-            wasCompleted: draft.wasCompleted
-        )
-        context.insert(event)
-        context.insert(AuditRecord(actor: "Erica", action: "Created draft", summary: event.residentSummary))
+        let summary = draft.residentSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !summary.isEmpty, TimeZone(identifier: draft.timeZoneIdentifier) != nil,
+              draft.end >= draft.start, draft.validUntil >= draft.start else {
+            throw DraftSaveError.invalidDraft
+        }
+
+        if let eventID = draft.eventID {
+            guard let event = try fetchEvents().first(where: { $0.id == eventID }),
+                  event.residentID == Self.residentID,
+                  event.stateRawValue == FactState.draft.rawValue,
+                  event.revision == draft.expectedRevision else {
+                throw DraftSaveError.conflict
+            }
+            event.typeRawValue = draft.type.rawValue
+            event.start = draft.start
+            event.end = draft.end
+            event.timeZoneIdentifier = draft.timeZoneIdentifier
+            event.residentSummary = summary
+            event.residentDetail = draft.residentDetail
+            event.location = draft.location
+            event.validUntil = draft.validUntil
+            event.isResidentVisible = draft.isResidentVisible
+            event.wasCompleted = draft.wasCompleted
+            event.revision += 1
+            context.insert(AuditRecord(actor: "Erica", action: "Updated draft", summary: summary))
+        } else {
+            let event = EventRecord(
+                id: UUID(),
+                residentID: Self.residentID,
+                type: draft.type,
+                start: draft.start,
+                end: draft.end,
+                timeZoneIdentifier: draft.timeZoneIdentifier,
+                residentSummary: summary,
+                residentDetail: draft.residentDetail,
+                location: draft.location,
+                state: .draft,
+                validUntil: draft.validUntil,
+                isResidentVisible: draft.isResidentVisible,
+                wasCompleted: draft.wasCompleted,
+                correctionOfEventID: draft.correctionOfEventID
+            )
+            context.insert(event)
+            context.insert(AuditRecord(actor: "Erica", action: "Created draft", summary: summary))
+        }
         try context.save()
     }
 
-    func confirmFact(id: UUID, caregiver: String) async throws {
-        guard let event = try fetchEvents().first(where: { $0.id == id }) else { return }
+    func confirmFact(id: UUID, expectedRevision: Int, caregiver: String) async throws {
+        guard let event = try fetchEvents().first(where: { $0.id == id }),
+              event.residentID == Self.residentID,
+              event.stateRawValue == FactState.draft.rawValue else {
+            throw ConfirmationError.invalidState
+        }
+        guard event.revision == expectedRevision else {
+            throw ConfirmationError.conflict
+        }
+        guard event.validUntil > Date() else {
+            throw ConfirmationError.invalidState
+        }
+        if let originalID = event.correctionOfEventID {
+            guard let original = try fetchEvents().first(where: { $0.id == originalID }),
+                  original.residentID == event.residentID,
+                  original.stateRawValue == FactState.confirmed.rawValue else {
+                throw ConfirmationError.invalidState
+            }
+            original.stateRawValue = FactState.revoked.rawValue
+            original.revokedAt = Date()
+            original.revision += 1
+            context.insert(AuditRecord(actor: caregiver, action: "Superseded fact", summary: original.residentSummary))
+        }
         event.stateRawValue = FactState.confirmed.rawValue
+        event.revision += 1
         event.revokedAt = nil
         if let previous = try fetchConfirmations().first(where: { $0.eventID == id }) {
             context.delete(previous)
@@ -264,11 +385,41 @@ final class LocalCompanionService: CompanionService {
         try context.save()
     }
 
-    func revokeFact(id: UUID, caregiver: String) async throws {
-        guard let event = try fetchEvents().first(where: { $0.id == id }) else { return }
-        event.stateRawValue = FactState.revoked.rawValue
-        event.revokedAt = Date()
-        context.insert(AuditRecord(actor: caregiver, action: "Revoked fact", summary: event.residentSummary))
+    func completeFact(id: UUID, expectedRevision: Int, caregiver: String) async throws {
+        guard let event = try fetchEvents().first(where: { $0.id == id }),
+              event.residentID == Self.residentID,
+              event.stateRawValue == FactState.confirmed.rawValue,
+              !event.wasCompleted else {
+            throw EventLifecycleError.invalidState
+        }
+        guard event.revision == expectedRevision else {
+            throw EventLifecycleError.conflict
+        }
+        event.wasCompleted = true
+        event.revision += 1
+        context.insert(AuditRecord(actor: caregiver, action: "Completed event", summary: event.residentSummary))
+        try context.save()
+    }
+
+    func transitionFact(id: UUID, expectedRevision: Int, action: EventLifecycleAction, reason: String?, caregiver: String) async throws {
+        guard let event = try fetchEvents().first(where: { $0.id == id }),
+              event.residentID == Self.residentID,
+              event.stateRawValue == FactState.draft.rawValue || event.stateRawValue == FactState.confirmed.rawValue else {
+            throw EventLifecycleError.invalidState
+        }
+        guard event.revision == expectedRevision else {
+            throw EventLifecycleError.conflict
+        }
+        event.stateRawValue = action.rawValue
+        event.revokedAt = action == .revoke ? Date() : nil
+        event.revision += 1
+        let actionName = action.rawValue.capitalized
+        let detail = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        context.insert(AuditRecord(
+            actor: caregiver,
+            action: "\(actionName) fact",
+            summary: [event.residentSummary, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+        ))
         try context.save()
     }
 
@@ -334,6 +485,9 @@ final class LocalCompanionService: CompanionService {
     private func seedIfNeeded() throws {
         if try context.fetchCount(FetchDescriptor<ResidentRecord>()) == 0 {
             try seedDemoData()
+        } else {
+            try seedBethHelpRequestIfNeeded(now: Date())
+            try context.save()
         }
     }
 
@@ -396,8 +550,28 @@ final class LocalCompanionService: CompanionService {
             }
         }
 
+        try seedBethHelpRequestIfNeeded(now: now)
+
         context.insert(AuditRecord(timestamp: confirmationTime, actor: "Erica", action: "Seeded fictional day", summary: "Created Maggie’s confirmed demo timeline."))
         try context.save()
+    }
+
+    private func seedBethHelpRequestIfNeeded(now: Date) throws {
+        let requestID = stableUUID("40000000-0000-0000-0000-000000000001")
+        guard try !fetchHelpRequests().contains(where: { $0.id == requestID }) else { return }
+
+        let request = HelpRequestRecord(
+            id: requestID,
+            idempotencyKey: stableUUID("40000000-0000-0000-0000-000000000002"),
+            residentID: Self.residentID,
+            questionSummary: "When is Beth coming?",
+            lifecycle: .sent,
+            recipientNames: ["Erica"],
+            createdAt: now.addingTimeInterval(-300)
+        )
+        request.sentAt = now.addingTimeInterval(-240)
+        request.updatedAt = now.addingTimeInterval(-240)
+        context.insert(request)
     }
 
     private func storeDecision(
@@ -474,7 +648,9 @@ final class LocalCompanionService: CompanionService {
             confirmedAt: confirmation?.confirmedAt,
             validUntil: event.validUntil,
             isResidentVisible: event.isResidentVisible,
-            wasCompleted: event.wasCompleted
+            wasCompleted: event.wasCompleted,
+            revision: event.revision,
+            correctionOfEventID: event.correctionOfEventID
         )
     }
 

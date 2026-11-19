@@ -1,0 +1,41 @@
+{
+  "configurations" : [
+    {
+      "id" : "73690A7D-02BD-46D2-A6D6-E4A305000EB9",
+      "name" : "Test Scheme Action",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false,
+    "environmentVariableEntries" : [
+      {
+        "key" : "ASKME_DEVICE_EMAIL",
+        "value" : "maggie-device-dev@example.com"
+      },
+      {
+        "key" : "ASKME_DEVICE_PASSWORD",
+        "value" : "Fictional-Maggie-Development-2026!"
+      }
+    ],
+    "performanceAntipatternCheckerEnabled" : true,
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:AskMeCompanion.xcodeproj",
+      "identifier" : "000000000000000100000000",
+      "name" : "AskMeCompanion"
+    },
+    "testInteropMode" : "complete"
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:AskMeCompanion.xcodeproj",
+        "identifier" : "645EA4883079B28F00D05722",
+        "name" : "AskMeCompanionTests"
+      }
+    }
+  ],
+  "version" : 1
+}

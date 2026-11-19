@@ -27,9 +27,37 @@ struct SupabaseConfiguration: Equatable {
 }
 
 struct AppConfiguration: Equatable {
+    private static let savedServiceEnvironmentKey = "AskMeCompanion.serviceEnvironment"
+
     let serviceEnvironment: ServiceEnvironment
     let supabase: SupabaseConfiguration?
     let voice: VoiceConfiguration
+
+    static func loadForCurrentProcess(
+        bundle: Bundle = .main,
+        defaults: UserDefaults = .standard
+    ) throws -> AppConfiguration {
+        try load(
+            environment: environmentForLaunch(
+                environment: ProcessInfo.processInfo.environment,
+                defaults: defaults
+            ),
+            bundle: bundle
+        )
+    }
+
+    static func environmentForLaunch(
+        environment: [String: String],
+        defaults: UserDefaults
+    ) -> [String: String] {
+        var resolved = environment
+        if let explicitEnvironment = environment["ASKME_SERVICE_ENVIRONMENT"] {
+            defaults.set(explicitEnvironment.lowercased(), forKey: savedServiceEnvironmentKey)
+        } else if let savedEnvironment = defaults.string(forKey: savedServiceEnvironmentKey) {
+            resolved["ASKME_SERVICE_ENVIRONMENT"] = savedEnvironment
+        }
+        return resolved
+    }
 
     static func load(
         environment: [String: String] = ProcessInfo.processInfo.environment,

@@ -1,5 +1,29 @@
--- Fictional seven-day schedule for Maggie's development profile.
+-- Fictional three-week schedule for Maggie's development profile.
 -- These are confirmed plans, not evidence that an activity was completed.
+
+-- Preserve legacy generated records because answer decisions may reference
+-- them. Revoke their confirmations and events before publishing date-based
+-- replacements. New date-based rows are upserted below and can be rerun.
+update public.confirmations
+set revoked_at = coalesce(revoked_at, now()),
+    revocation_reason = coalesce(revocation_reason, 'Replaced by three-week demo schedule')
+where event_id in (
+    select id
+    from public.events
+    where resident_id = '00000000-0000-0000-0000-000000000001'::uuid
+      and provenance_reference like 'maggie-weekly-routine:%'
+)
+  and revoked_at is null;
+
+update public.events
+set state = 'revoked',
+    revoked_at = coalesce(revoked_at, now()),
+    cancelled_at = null,
+    cancellation_reason = null,
+    revision = revision + 1
+where resident_id = '00000000-0000-0000-0000-000000000001'::uuid
+  and provenance_reference like 'maggie-weekly-routine:%'
+  and state <> 'revoked';
 
 with days as (
   select
@@ -10,8 +34,8 @@ with days as (
       date_trunc('day', now() at time zone 'America/New_York') +
       make_interval(days => day_offset)
     ))::integer as weekday
-  from generate_series(1, 7) as day_offset
-), routine as (
+  from generate_series(0, 20) as day_offset
+), daily_routine as (
   select
     days.local_date,
     days.weekday,
@@ -64,6 +88,26 @@ with days as (
         end,
         'Lounge')
   ) as item(slot, event_type, start_time, duration_minutes, summary, detail, location)
+), visits as (
+  select
+    days.local_date,
+    days.weekday,
+    'beth-visit'::text as slot,
+    'visit'::text as event_type,
+    time '15:30' as start_time,
+    90 as duration_minutes,
+    case days.weekday
+      when 3 then 'Beth is visiting Wednesday at 3:30 PM.'
+      else 'Beth is visiting Sunday at 3:30 PM.'
+    end as summary,
+    'A scheduled visit with your daughter, Beth.'::text as detail,
+    'Family lounge'::text as location
+  from days
+  where days.weekday in (3, 7)
+), routine as (
+  select * from daily_routine
+  union all
+  select * from visits
 ), upserted as (
   insert into public.events (
     id, resident_id, event_type, starts_at, ends_at, timezone_identifier,
@@ -71,22 +115,38 @@ with days as (
     resident_visible, completed, revision, provenance_type, provenance_reference
   )
   select
-    md5(format('maggie-routine-%s-%s', weekday, slot))::uuid,
+    md5(format('maggie-routine-%s-%s', local_date, slot))::uuid,
     '00000000-0000-0000-0000-000000000001'::uuid,
     event_type,
     (local_date + start_time) at time zone 'America/New_York',
     (local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York',
     'America/New_York',
-    summary,
-    detail,
+    case
+      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
+           and slot = 'breakfast' then 'You had breakfast at 8:00 AM.'
+      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
+           and slot = 'lunch' then 'You had lunch at 12:00 PM.'
+      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
+           and slot = 'dinner' then 'You had dinner at 6:00 PM.'
+      else summary
+    end,
+    case
+      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
+           and slot = 'breakfast' then 'You had oatmeal, berries, and tea.'
+      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
+           and slot = 'lunch' then 'You had soup and a sandwich.'
+      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
+           and slot = 'dinner' then 'You had the planned evening meal.'
+      else detail
+    end,
     location,
     'confirmed',
-    (local_date + interval '2 days') at time zone 'America/New_York',
+    (local_date + interval '1 day') at time zone 'America/New_York',
     true,
-    false,
+    ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now(),
     1,
     'caregiver',
-    format('maggie-weekly-routine:%s:%s', weekday, slot)
+    format('maggie-weekly-routine:%s:%s', local_date, slot)
   from routine
   on conflict (id) do update set
     starts_at = excluded.starts_at,
@@ -98,7 +158,7 @@ with days as (
     state = excluded.state,
     valid_until = excluded.valid_until,
     resident_visible = excluded.resident_visible,
-    completed = false,
+    completed = excluded.completed,
     revision = public.events.revision + 1,
     provenance_type = excluded.provenance_type,
     provenance_reference = excluded.provenance_reference,
@@ -124,4 +184,6 @@ on conflict (id) do update set
   source_type = excluded.source_type,
   source_display_name = excluded.source_display_name,
   confirmed_at = excluded.confirmed_at,
-  revoked_at = null;
+  revoked_at = null,
+  revoked_by = null,
+  revocation_reason = null;
