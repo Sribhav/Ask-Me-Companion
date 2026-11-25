@@ -1,12 +1,73 @@
 import Foundation
 import SwiftData
 
+enum CaregiverDataChange: Equatable, Sendable {
+    case connected
+    case facts
+    case decisions
+    case requests
+    case audit
+    case access
+    case connectionLost
+}
+
+@MainActor
+protocol CaregiverChangeStreamingService: AnyObject {
+    func caregiverChanges() -> AsyncStream<CaregiverDataChange>
+    func stopCaregiverChanges()
+}
+
+enum APNsEnvironment: String, Codable, Sendable {
+    case sandbox
+    case production
+}
+
+@MainActor
+protocol NotificationEndpointService: AnyObject {
+    func registerNotificationEndpoint(
+        deviceToken: String,
+        environment: APNsEnvironment,
+        bundleID: String
+    ) async throws
+    func revokeNotificationEndpoint(deviceToken: String) async throws
+}
+
+@MainActor
+protocol NotificationDeliveryAttemptService: AnyObject {
+    func notificationDeliveryAttempts(for requestID: UUID) async throws -> [NotificationDeliveryAttempt]
+}
+
+@MainActor
+protocol HelpRequestTransferService: AnyObject {
+    func eligibleHelpTransferTargets() async throws -> [HelpTransferTarget]
+    func transferHelpRequest(id: UUID, to targetUserID: UUID, reason: String?) async throws
+}
+
 @MainActor
 protocol DeviceAuthenticationService: AnyObject {
     func hasStoredSession() throws -> Bool
     func signIn(email: String, password: String) async throws
+    func register(email: String, password: String, displayName: String) async throws -> AccountRegistrationOutcome
     func requestPasswordReset(email: String) async throws
+    func completePasswordRecovery(email: String, token: String, newPassword: String) async throws
+    func deactivateAccount() async throws
     func signOut() throws
+}
+
+@MainActor
+protocol AccessAdministrationService: AnyObject {
+    func acceptAccessInvitation(token: String, deviceIdentifierHash: String?) async throws
+    func managedResidentAccess() async throws -> [ManagedResidentAccess]
+    func accessInvitations() async throws -> [AccessInvitation]
+    func createAccessInvitation(email: String, relationship: AccessRelationship, capabilities: Set<ResidentCapability>) async throws -> CreatedAccessInvitation
+    func updateResidentAccess(id: UUID, action: ResidentAccessAction) async throws
+    func revokeAccessInvitation(id: UUID) async throws
+}
+
+@MainActor
+protocol PhotoConsentAdministrationService: AnyObject {
+    func photoConsentEnabled() async throws -> Bool
+    func setPhotoConsentEnabled(_ enabled: Bool) async throws -> Bool
 }
 
 @MainActor
@@ -25,6 +86,12 @@ protocol CompanionService: AnyObject {
     func transitionFact(id: UUID, expectedRevision: Int, action: EventLifecycleAction, reason: String?, caregiver: String) async throws
     func allHelpRequests() async throws -> [HelpRequestStatus]
     func updateHelpRequest(id: UUID, lifecycle: HelpRequestLifecycle, response: String?) async throws
+    func acknowledgeHelpRequest(id: UUID) async throws
+    func respondToHelpRequest(id: UUID, response: String) async throws
+    func transferHelpRequestToCareTeam(id: UUID, reason: String?) async throws
+    func closeHelpRequest(id: UUID) async throws
+    func caregiverAvailability() async throws -> Bool
+    func setCaregiverAvailability(_ isAvailable: Bool) async throws
     func auditLog() async throws -> [AuditEntry]
     func restoreDemoData() async throws
 }
@@ -34,7 +101,7 @@ protocol EventPhotoUploadingService: AnyObject {
 }
 
 @MainActor
-final class LocalCompanionService: CompanionService {
+final class LocalCompanionService: CompanionService, HelpRequestTransferService {
     private static let residentID = UUID(uuidString: "00000000-0000-0000-0000-000000000001") ?? UUID()
     private let container: ModelContainer
     private let context: ModelContext
@@ -438,6 +505,45 @@ final class LocalCompanionService: CompanionService {
         if lifecycle == .failed { record.failureReason = "Prototype delivery failure" }
         context.insert(AuditRecord(actor: "Erica", action: "Updated help request", summary: lifecycle.rawValue))
         try context.save()
+    }
+
+    func acknowledgeHelpRequest(id: UUID) async throws {
+        try await updateHelpRequest(id: id, lifecycle: .acknowledged, response: nil)
+    }
+
+    func respondToHelpRequest(id: UUID, response: String) async throws {
+        try await updateHelpRequest(id: id, lifecycle: .responding, response: response)
+    }
+
+    func transferHelpRequestToCareTeam(id: UUID, reason: String?) async throws {
+        try await updateHelpRequest(id: id, lifecycle: .transferred, response: nil)
+    }
+
+    func eligibleHelpTransferTargets() async throws -> [HelpTransferTarget] {
+        [
+            HelpTransferTarget(
+                id: UUID(uuidString: "00000000-0000-0000-0000-000000000099") ?? UUID(),
+                displayName: "Backup caregiver",
+                role: "caregiver",
+                isAvailable: true
+            )
+        ]
+    }
+
+    func transferHelpRequest(id: UUID, to targetUserID: UUID, reason: String?) async throws {
+        try await updateHelpRequest(id: id, lifecycle: .transferred, response: nil)
+    }
+
+    func closeHelpRequest(id: UUID) async throws {
+        try await updateHelpRequest(id: id, lifecycle: .closed, response: nil)
+    }
+
+    func caregiverAvailability() async throws -> Bool {
+        true
+    }
+
+    func setCaregiverAvailability(_ isAvailable: Bool) async throws {
+        // Local demo routing has one caregiver and does not persist shifts.
     }
 
     func auditLog() async throws -> [AuditEntry] {

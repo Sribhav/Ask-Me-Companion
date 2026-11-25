@@ -1,6 +1,10 @@
 import SwiftUI
 
 enum CompanionDesign {
+    static let residentBrand = Color(red: 0.78, green: 0.38, blue: 0.10)
+    static let residentBrandSoft = Color(red: 0.98, green: 0.91, blue: 0.80)
+    static let residentSurface = Color.white.opacity(0.88)
+
     static let startBackground = Color(red: 0.984, green: 0.969, blue: 0.941)
     static let startAccent = Color(red: 0.91, green: 0.64, blue: 0.24)
     static let startText = Color(red: 0.23, green: 0.18, blue: 0.16)
@@ -19,6 +23,7 @@ enum CompanionDesign {
 
     static let supportBackground = Color(red: 0.933, green: 0.957, blue: 0.976)
     static let supportAccent = Color(red: 0.42, green: 0.58, blue: 0.72)
+    static let supportText = Color(red: 0.12, green: 0.18, blue: 0.24)
 
     static let caregiverAccent = Color(red: 0.25, green: 0.31, blue: 0.55)
     static let cornerRadius: CGFloat = 24
@@ -33,6 +38,24 @@ struct CompanionCard<Content: View>: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.white.opacity(0.82), in: RoundedRectangle(cornerRadius: CompanionDesign.cornerRadius))
+    }
+}
+
+struct ResidentCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                CompanionDesign.residentSurface,
+                in: RoundedRectangle(cornerRadius: CompanionDesign.cornerRadius)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: CompanionDesign.cornerRadius)
+                    .stroke(CompanionDesign.residentBrand.opacity(0.12), lineWidth: 1)
+            }
     }
 }
 

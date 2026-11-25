@@ -32,11 +32,13 @@ revoke execute on function private.has_human_resident_capability(uuid, text) fro
 grant execute on function private.has_human_resident_capability(uuid, text) to authenticated;
 
 drop policy "capability holders read events" on public.events;
+drop policy if exists "human capability holders read events" on public.events;
 create policy "human capability holders read events"
 on public.events for select to authenticated
 using (private.has_human_resident_capability(resident_id, 'view_timeline'));
 
 drop policy "timeline capability reads event history" on public.event_revisions;
+drop policy if exists "human timeline capability reads event history" on public.event_revisions;
 create policy "human timeline capability reads event history"
 on public.event_revisions for select to authenticated
 using (private.has_human_resident_capability(resident_id, 'view_timeline'));

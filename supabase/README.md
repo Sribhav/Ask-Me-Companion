@@ -2,11 +2,58 @@
 
 This directory contains the ordered database migration, fictional seed data, pgTAP security tests, and the first server-owned answer-service slice for Milestones 2 and 3.
 
-The policy suite contains 60 allow-and-deny assertions, including resident-device, caregiver, family, administrator, revoked, expired, unrelated, private event-photo storage, and server-owned-record boundaries.
+The policy suite contains 90 allow-and-deny assertions, including resident-device, caregiver, family, administrator, revoked, expired, unrelated, invitation lifecycle, account deactivation, notification endpoint privacy, targeted help-request transfer, private event-photo storage, and server-owned-record boundaries.
 
 The suite is designed to run against either local Supabase with `supabase test db --local` or the explicitly linked development project with `supabase test db --linked`. It assumes the `postgres` role only for test fixture setup, then switches to the application roles for every policy assertion.
 
 The fictional seed contains Maggie's resident and timeline records only. Development device identities must be created through Supabase Auth and then granted `resident_device` access with an active `registered_devices` row. Direct inserts into `auth.users` are intentionally avoided because they do not create a usable phone session.
+
+## Development account provisioning
+
+Development identities are created through the Supabase Auth Admin API, never by a migration. Copy the placeholder file and keep the populated copy untracked:
+
+```sh
+cp .env.development.example .env.development.local
+```
+
+Generate different strong passwords for Maggie and Erica, fill in the development project values, and run:
+
+```sh
+node scripts/provision-development-accounts.mjs
+```
+
+The script is idempotent. It creates or updates the two Auth users, restores their least-privilege resident grants, registers Maggie's device hash, rotates the passwords, and globally revokes existing sessions. It never prints credentials. Both apps must sign in again afterward. Store the rotated credentials in a password manager; `.env.development.local` is intentionally excluded from source control.
+
+For optional automatic sign-in during Debug development, copy only `ASKME_DEVICE_EMAIL` and `ASKME_DEVICE_PASSWORD` into a private, per-user Xcode scheme. Shared schemes and test plans must not contain them. Release builds ignore both variables.
+
+After producing a Release app, scan the assembled product before distribution:
+
+```sh
+CONFIGURATION=Release \
+TARGET_BUILD_DIR=/path/to/products \
+WRAPPER_NAME=AskMeCompanion.app \
+EXECUTABLE_NAME=AskMeCompanion \
+scripts/verify-release-secrets.sh
+```
+
+Run the linked authorization suite after every credential or access remediation:
+
+```sh
+supabase test db --linked
+```
+
+Record the date, linked project reference, assertion count, and pass/fail result without recording credentials or tokens.
+
+### Latest hosted hardening verification
+
+- Date: 2026-11-23
+- Development project: `nusyutdixfpfaiprvxow`
+- Command: `supabase test db --linked`
+- Result: PASS — 90 assertions
+
+The hosted suite includes the five targeted-transfer assertions from migration `20261124000100_targeted_help_request_transfer.sql`.
+- Hosted smoke check: rotated Maggie resident flow PASS; rotated Erica caregiver flow PASS
+- Credential hygiene check: PASS
 
 ## Milestone 3 Edge Functions
 
@@ -30,7 +77,36 @@ request to `sent`; it does not imply caregiver acknowledgement. Failed attempts
 are recorded, and repeating the same request idempotency key retries each
 recipient up to three times.
 
-All four functions resolve the resident from an active device grant. Administrative queries explicitly filter by that resident, while resident-readable data continues through RLS. Service credentials stay inside the function runtime.
+## Milestone 6 caregiver delivery
+
+The caregiver inbox is the durable delivery channel. The iOS caregiver screens
+subscribe to resident-filtered Supabase Realtime changes and refetch protected
+records automatically, so a manual reload is not required. Provider acceptance
+remains separate from a caregiver acknowledgement.
+
+Milestone 6 adds caregiver availability, a resident-scoped fallback queue,
+action-specific acknowledge/respond/transfer/close functions, protected APNs
+endpoint registration, and a scheduled retry function. Lock-screen messages are
+generic and never include the resident's question.
+
+The webhook adapter remains available for development. To enable APNs after the
+app has the Push Notifications entitlement and paid signing credentials, set:
+
+```sh
+supabase secrets set APNS_KEY_ID=YOUR_KEY_ID
+supabase secrets set APNS_TEAM_ID=YOUR_TEAM_ID
+supabase secrets set APNS_BUNDLE_ID=com.example.AskMeCompanion
+supabase secrets set APNS_PRIVATE_KEY="$(cat /secure/path/AuthKey.p8)"
+supabase secrets set APNS_ENVIRONMENT=sandbox
+```
+
+Create a high-entropy scheduler secret, store it as
+`HELP_RETRY_CRON_SECRET`, and configure Supabase Cron to POST once per minute to
+`/functions/v1/retry-help-notifications` with
+`Authorization: Bearer <HELP_RETRY_CRON_SECRET>`. Use `production` for
+`APNS_ENVIRONMENT` only for distribution-signed builds.
+
+Resident-facing functions resolve the resident from an active device grant. Administrative queries explicitly filter by that resident, while resident-readable data continues through RLS. Service credentials stay inside the function runtime.
 
 Run the pure decision tests with:
 
@@ -71,3 +147,12 @@ Do not push this migration directly to production first. Do not put a service-ro
 - Revoked, expired, suspended, lost, and unrelated identities receive no resident data.
 - Answer decisions, notification attempts, help routing, and audit writes are server-owned.
 - The service role bypasses RLS and must remain only in trusted backend infrastructure.
+
+## Account invitations and recovery
+
+- Creating an Auth account creates a profile but grants no resident access.
+- An access administrator creates a resident-scoped invitation in the app and securely shares the one-time token. Only its SHA-256 hash is stored.
+- Invitation acceptance requires a signed-in account whose verified email matches the invitation. Resident-device invitations also register the device identifier hash.
+- Administrators can suspend, resume, or revoke grants and revoke unused invitations. Users can deactivate their own account access.
+- The current invitation delivery path is manual sharing; no transactional email provider is required.
+- Password recovery uses Supabase's email OTP verification. Configure the project's recovery email template to include `{{ .Token }}` so the user can enter the code in the app. Recovery changes credentials only and never adds resident access.

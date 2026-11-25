@@ -21,7 +21,7 @@ struct AskMeCompanionTests {
     }
 
     @Test
-    func explicitServiceEnvironmentIsRetainedForManualRelaunch() throws {
+    func explicitServiceEnvironmentDoesNotOverrideLaterBundledConfiguration() throws {
         let suiteName = "ServiceEnvironmentTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -33,7 +33,29 @@ struct AskMeCompanionTests {
         let manualLaunch = AppConfiguration.environmentForLaunch(environment: [:], defaults: defaults)
 
         #expect(debugLaunch["ASKME_SERVICE_ENVIRONMENT"] == "local")
-        #expect(manualLaunch["ASKME_SERVICE_ENVIRONMENT"] == "local")
+        #expect(manualLaunch["ASKME_SERVICE_ENVIRONMENT"] == nil)
+    }
+
+    @Test
+    func developmentBootstrapCredentialsAreDebugOnly() throws {
+        let configuration = try AppConfiguration.load(
+            environment: [
+                "ASKME_SERVICE_ENVIRONMENT": "development",
+                "SUPABASE_URL": "https://example.supabase.co",
+                "SUPABASE_ANON_KEY": "public-test-key",
+                "ASKME_DEVICE_EMAIL": "resident@example.invalid",
+                "ASKME_DEVICE_PASSWORD": "debug-only-password"
+            ],
+            bundle: .main
+        )
+
+        #if DEBUG
+        #expect(configuration.supabase?.deviceEmail == "resident@example.invalid")
+        #expect(configuration.supabase?.devicePassword == "debug-only-password")
+        #else
+        #expect(configuration.supabase?.deviceEmail == nil)
+        #expect(configuration.supabase?.devicePassword == nil)
+        #endif
     }
 
     @Test

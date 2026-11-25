@@ -67,7 +67,7 @@
       <CommandLineArguments>
          <CommandLineArgument
             argument = "-appMode"
-            isEnabled = "NO">
+            isEnabled = "YES">
          </CommandLineArgument>
          <CommandLineArgument
             argument = "resident"
@@ -75,23 +75,13 @@
          </CommandLineArgument>
          <CommandLineArgument
             argument = "caregiver"
-            isEnabled = "NO">
+            isEnabled = "YES">
          </CommandLineArgument>
       </CommandLineArguments>
       <EnvironmentVariables>
          <EnvironmentVariable
-            key = "ASKME_DEVICE_EMAIL"
-            value = "maggie-device-dev@example.com"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-         <EnvironmentVariable
-            key = "ASKME_DEVICE_PASSWORD"
-            value = "Fictional-Maggie-Development-2026!"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-         <EnvironmentVariable
             key = "ASKME_SERVICE_ENVIRONMENT"
-            value = "local"
+            value = "development"
             isEnabled = "YES">
          </EnvironmentVariable>
       </EnvironmentVariables>

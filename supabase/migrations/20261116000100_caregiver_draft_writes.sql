@@ -13,5 +13,6 @@ begin
 end;
 $$;
 
+drop trigger if exists events_stamp_creator on public.events;
 create trigger events_stamp_creator before insert on public.events
 for each row execute function private.stamp_event_creator();

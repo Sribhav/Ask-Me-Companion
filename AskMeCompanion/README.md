@@ -27,8 +27,21 @@ The app currently provides:
 - Keychain-backed protected credential storage for future authenticated sessions.
 - An authenticated-session codec and storage abstraction that routes production credentials through Keychain.
 - On-device-only Apple speech recognition, with hosted voice providers scaffolded behind a secure session-broker contract.
+- A hosted Supabase caregiver inbox with live handoff updates, availability-aware routing, bounded retries, staffed fallback, transfer history, caregiver actions, and notification-attempt records.
+- Caregiver notification-endpoint registration and APNs provider code, with provider state kept separate from caregiver acknowledgement.
 
-The app does **not** currently connect to Supabase. `LocalCompanionService` remains the active data source.
+`LocalCompanionService` remains available for offline demos and tests. Configured development, staging, and production environments use `SupabaseCompanionService` for the hosted workflow.
+
+### Milestone 6 status (November 25, 2026)
+
+The resident-on-physical-iPhone/caregiver-on-simulator cross-device happy path has been manually verified. Help handoff and resident-visible status changes behaved as expected.
+
+Milestone 6 is not yet complete. The remaining production gates are:
+
+- Activate and verify the external one-minute retry Cron job.
+- Enable the Apple Push Notifications capability and configure APNs credentials.
+- Record hosted verification of provider rejection, retry exhaustion, staffed fallback, transfer-history preservation, and unauthorized-access denial.
+- Run the complete Maggie-to-Erica flow with APNs enabled on physical devices.
 
 ## Resident experience
 
@@ -208,6 +221,8 @@ The Swift Testing target covers:
 - Authenticated-session storage and removal through the credential-store contract.
 
 Use Xcode's `AskMeCompanionTests` scheme with an iOS simulator destination to run the suite. The current suite contains 18 tests, including three speech-endpoint timing tests and hosted voice configuration checks.
+
+Manual Milestone 6 verification completed on November 25, 2026: the resident app ran on a physical iPhone while the caregiver app ran in the simulator, and the cross-device handoff behavior and resident-visible status updates worked as expected. This verifies the happy path, but does not replace the remaining APNs, failure/retry, fallback, transfer-history, and authorization gates.
 
 ## Supabase migration
 

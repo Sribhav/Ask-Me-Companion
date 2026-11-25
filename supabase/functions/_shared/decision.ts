@@ -138,7 +138,10 @@ export function decideQuestion(
   const candidates = events.filter((event) => {
     if (event.event_type !== expectedType) return false
     if (localDateKey(new Date(event.starts_at), timezoneIdentifier) !== currentLocalDate) return false
-    if (intent === "lunch") return localHour(new Date(event.starts_at), timezoneIdentifier) >= 10
+    if (intent === "lunch") {
+      const hour = localHour(new Date(event.starts_at), timezoneIdentifier)
+      return hour >= 10 && hour < 16
+    }
     if (intent === "breakfast") return localHour(new Date(event.starts_at), timezoneIdentifier) < 11
     if (intent === "dinner") return localHour(new Date(event.starts_at), timezoneIdentifier) >= 16
     if (intent === "wake") return /\b(wake|woke)\b/i.test(`${event.resident_summary} ${event.resident_detail ?? ""}`)

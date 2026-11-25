@@ -6,24 +6,33 @@ struct ResidentRootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Group {
-            switch model.residentState {
-            case .idle:
-                CalmStartView(model: model, speech: speech)
-            case .capturing:
-                ListeningView(model: model, speech: speech, isResolving: false)
-            case .resolving(let question):
-                ListeningView(model: model, speech: speech, displayedQuestion: question, isResolving: true)
-            case .answer(let decision):
-                ConfirmedAnswerView(model: model, speech: speech, decision: decision)
-            case .today:
-                TodayTimelineView(model: model)
-            case .waiting(let request):
-                SupportStatusView(model: model, request: request)
-            case .failure(let failure):
-                ResidentFailureView(model: model, failure: failure)
+        VStack(spacing: 0) {
+            ResidentCompanionHeader(
+                residentName: model.snapshot?.displayName ?? "Resident",
+                status: residentHeaderStatus
+            )
+            .fixedSize(horizontal: false, vertical: true)
+
+            Group {
+                switch model.residentState {
+                case .idle:
+                    CalmStartView(model: model, speech: speech)
+                case .capturing:
+                    ListeningView(model: model, speech: speech, isResolving: false)
+                case .resolving(let question):
+                    ListeningView(model: model, speech: speech, displayedQuestion: question, isResolving: true)
+                case .answer(let decision):
+                    ConfirmedAnswerView(model: model, speech: speech, decision: decision)
+                case .today:
+                    TodayTimelineView(model: model)
+                case .waiting(let request):
+                    SupportStatusView(model: model, request: request)
+                case .failure(let failure):
+                    ResidentFailureView(model: model, failure: failure)
+                }
             }
         }
+        .tint(CompanionDesign.residentBrand)
         .onChange(of: speech.transcript) { _, transcript in
             model.updateTranscript(transcript)
         }
@@ -54,6 +63,78 @@ struct ResidentRootView: View {
         }
         .task { model.loadResident() }
     }
+
+    private var residentHeaderStatus: ResidentHeaderStatus {
+        switch model.residentState {
+        case .idle: .ready
+        case .capturing: .listening
+        case .resolving: .thinking
+        case .answer, .today: .showingInformation
+        case .waiting: .contactingSupport
+        case .failure: .needsAttention
+        }
+    }
+}
+
+private enum ResidentHeaderStatus {
+    case ready
+    case listening
+    case thinking
+    case showingInformation
+    case contactingSupport
+    case needsAttention
+
+    var label: LocalizedStringResource {
+        switch self {
+        case .ready: "Ready"
+        case .listening: "Listening"
+        case .thinking: "Checking"
+        case .showingInformation: "Up to date"
+        case .contactingSupport: "Help requested"
+        case .needsAttention: "Needs attention"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .ready, .showingInformation: "checkmark.circle.fill"
+        case .listening: "waveform"
+        case .thinking: "ellipsis.circle.fill"
+        case .contactingSupport: "person.2.fill"
+        case .needsAttention: "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+private struct ResidentCompanionHeader: View {
+    let residentName: String
+    let status: ResidentHeaderStatus
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "heart.text.clipboard.fill")
+                .font(.title2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("My Companion")
+                    .font(.headline)
+                Text("Resident view • (residentName)")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            Spacer()
+            Label(status.label, systemImage: status.symbol)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(.white.opacity(0.16), in: Capsule())
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal)
+        .padding(.vertical, 12)
+        .background(CompanionDesign.residentBrand)
+        .accessibilityElement(children: .combine)
+    }
 }
 
 private struct CalmStartView: View {
@@ -62,8 +143,12 @@ private struct CalmStartView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(spacing: 16) {
+                ResidentCard {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Label("Your day", systemImage: "sun.max.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(CompanionDesign.residentBrand)
                     Text(greeting)
                         .font(.largeTitle.weight(.semibold))
                     Text(model.snapshot?.locationSummary ?? "You are in your room. Everything is calm.")
@@ -76,74 +161,88 @@ private struct CalmStartView: View {
                             .font(.caption)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 .accessibilityElement(children: .combine)
 
-                ZStack {
-                    Circle()
-                        .stroke(CompanionDesign.startAccent.opacity(0.45), lineWidth: 4)
-                        .frame(width: 190, height: 190)
-                    Circle()
-                        .fill(CompanionDesign.startAccent)
-                        .frame(width: 156, height: 156)
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 64))
-                        .foregroundStyle(CompanionDesign.startText)
-                }
-                .padding(.top, 6)
-                .accessibilityHidden(true)
+                ResidentCard {
+                    VStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(CompanionDesign.residentBrandSoft)
+                                .frame(width: 138, height: 138)
+                            Circle()
+                                .fill(CompanionDesign.residentBrand)
+                                .frame(width: 110, height: 110)
+                            Image(systemName: "mic.fill")
+                                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .accessibilityHidden(true)
 
-                Text(statusTitle)
-                    .font(.title2.weight(.semibold))
-                Text("I’m here if you need me. Just speak.")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
+                        Text(statusTitle)
+                            .font(.title2.weight(.semibold))
+                        Text("Ask me about your day, or tap the button to speak.")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
 
-                Button("Prefer to tap? Press to talk") {
-                    Task { await speech.startListening() }
+                        Button("Tap to talk", systemImage: "mic.fill") {
+                            Task { await speech.startListening() }
+                        }
+                        .buttonStyle(PrimaryActionStyle(color: CompanionDesign.residentBrand))
+                        .accessibilityHint("Starts listening for your question")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .tint(CompanionDesign.startAccent)
 
                 if case .unavailable = speech.state {
-                    TextField("Type a question", text: $model.question, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.title3)
-                        .submitLabel(.send)
-                        .onSubmit { model.submit(model.question) }
-                    Button("Ask this question") { model.submit(model.question) }
-                        .buttonStyle(PrimaryActionStyle(color: CompanionDesign.startAccent))
-                        .disabled(model.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                VStack(spacing: 8) {
-                    ForEach(model.snapshot?.availablePrompts ?? []) { prompt in
-                        Button(prompt.text) {
-                            if prompt.text == "I need help" {
-                                model.question = prompt.text
-                                model.requestHelp()
-                            } else {
-                                speech.stopListening()
-                                model.submit(prompt.text)
-                            }
-                        }
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 42)
-                        .background(.white.opacity(0.3), in: RoundedRectangle(cornerRadius: 13))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 13)
-                                .stroke(CompanionDesign.startAccent, lineWidth: 1.5)
+                    ResidentCard {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label("Type instead", systemImage: "keyboard")
+                                .font(.headline)
+                            TextField("Type a question", text: $model.question, axis: .vertical)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.title3)
+                                .submitLabel(.send)
+                                .onSubmit { model.submit(model.question) }
+                            Button("Ask this question") { model.submit(model.question) }
+                                .buttonStyle(PrimaryActionStyle(color: CompanionDesign.residentBrand))
+                                .disabled(model.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
 
-                Button("Today so far") {
+                ResidentCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("Quick choices", systemImage: "sparkles")
+                            .font(.headline)
+                            .foregroundStyle(CompanionDesign.residentBrand)
+                        ForEach(model.snapshot?.availablePrompts ?? []) { prompt in
+                            Button(prompt.text) {
+                                if prompt.text == "I need help" {
+                                    model.question = prompt.text
+                                    model.requestHelp()
+                                } else {
+                                    speech.stopListening()
+                                    model.submit(prompt.text)
+                                }
+                            }
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(CompanionDesign.residentBrandSoft, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(CompanionDesign.residentBrand.opacity(0.3), lineWidth: 1)
+                            }
+                        }
+                    }
+                }
+
+                Button("See today so far", systemImage: "clock.fill") {
                     speech.stopListening()
                     model.showToday()
                 }
-                .font(.headline)
-                .padding(.vertical, 8)
+                .buttonStyle(PrimaryActionStyle(color: CompanionDesign.startAccent))
 
                 if case .unavailable(let message) = speech.state {
                     Text(message)
@@ -156,7 +255,7 @@ private struct CalmStartView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: 430)
+            .frame(maxWidth: 520)
             .padding(20)
         }
         .foregroundStyle(CompanionDesign.startText)
@@ -557,6 +656,7 @@ private struct SupportStatusView: View {
             .frame(maxWidth: 520)
             .padding(22)
         }
+        .foregroundStyle(CompanionDesign.supportText)
         .background(CompanionDesign.supportBackground.ignoresSafeArea())
     }
 }

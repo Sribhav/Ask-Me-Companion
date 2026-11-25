@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct CaregiverRootView: View {
     @Bindable var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -14,11 +15,7 @@ struct CaregiverRootView: View {
             case .ready:
                 CaregiverDashboard(model: model)
             case .denied:
-                ContentUnavailableView(
-                    "Caregiver access required",
-                    systemImage: "person.badge.shield.checkmark",
-                    description: Text("This signed-in account does not have an active caregiver or family grant for a resident.")
-                )
+                InvitationAcceptanceView(model: model)
             case .failed:
                 ContentUnavailableView {
                     Label("Couldn’t load access", systemImage: "exclamationmark.triangle.fill")
@@ -35,8 +32,55 @@ struct CaregiverRootView: View {
                 model.loadCaregiver()
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, model.caregiverAccessState == .ready {
+                model.loadCaregiver()
+            } else if phase != .active {
+                model.pauseCaregiverLiveUpdates()
+            }
+        }
     }
 
+}
+
+private struct InvitationAcceptanceView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label("Caregiver access required", systemImage: "person.crop.circle.badge.xmark")
+                        .font(.title2.bold())
+                    Text("This signed-in account does not currently have caregiver access to a resident. Enter an invitation code, or switch accounts.")
+                        .foregroundStyle(.secondary)
+                    if let name = model.caregiverAccessContext?.profileDisplayName {
+                        LabeledContent("Signed in as", value: name)
+                    }
+                }
+                Section("Invitation") {
+                    TextField("Invitation code", text: $model.invitationToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Accept invitation") { model.acceptInvitation() }
+                        .disabled(
+                            model.accessAdministrationState == .saving
+                                || model.invitationToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
+                }
+                if model.accessAdministrationState == .failed {
+                    Section {
+                        Label("The invitation is invalid, expired, or belongs to another account.", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Section {
+                    Button("Sign out and switch account", role: .destructive) { model.signOut() }
+                }
+            }
+            .navigationTitle("Access denied")
+        }
+    }
 }
 
 private struct CaregiverDashboard: View {
@@ -44,6 +88,20 @@ private struct CaregiverDashboard: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            CareTeamConsoleHeader(
+                caregiverName: model.caregiverAccessContext?.profileDisplayName ?? "Caregiver",
+                residentName: model.selectedAccessGrant?.residentDisplayName ?? "No resident selected",
+                role: model.selectedAccessGrant?.relationship.rawValue.replacingOccurrences(of: "_", with: " ").capitalized ?? "Caregiver",
+                liveStatus: model.caregiverLiveStatus,
+                notificationState: model.notificationRegistrationState,
+                isAvailable: Binding(
+                    get: { model.isCaregiverAvailable },
+                    set: model.setCaregiverAvailability
+                ),
+                onEnableNotifications: model.requestCaregiverNotifications
+            )
+            .fixedSize(horizontal: false, vertical: true)
+
             if model.activeCaregiverGrants.count > 1 {
                 ResidentSelectionBar(
                     grants: model.activeCaregiverGrants,
@@ -54,6 +112,88 @@ private struct CaregiverDashboard: View {
 
             CaregiverTabView(model: model)
         }
+    }
+}
+
+private struct CareTeamConsoleHeader: View {
+    let caregiverName: String
+    let residentName: String
+    let role: String
+    let liveStatus: AppModel.CaregiverLiveStatus
+    let notificationState: AppModel.NotificationRegistrationState
+    @Binding var isAvailable: Bool
+    let onEnableNotifications: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Care Team Console", systemImage: "cross.case.fill")
+                    .font(.headline)
+                Spacer()
+                CaregiverConnectionBadge(status: liveStatus)
+            }
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(caregiverName)
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(role) • Caring for \(residentName)")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                Spacer()
+                Button(action: onEnableNotifications) {
+                    Label(notificationLabel, systemImage: notificationSymbol)
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .disabled(notificationState == .requesting || notificationState == .registered)
+                .accessibilityHint("Allows this device to receive caregiver help alerts")
+                Toggle("Available", isOn: $isAvailable)
+                    .labelsHidden()
+                    .accessibilityLabel("Available for new help requests")
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal)
+        .padding(.vertical, 12)
+        .background(CompanionDesign.caregiverAccent)
+    }
+
+    private var notificationLabel: LocalizedStringResource {
+        switch notificationState {
+        case .idle: "Enable alerts"
+        case .requesting: "Enabling"
+        case .registered: "Alerts on"
+        case .denied: "Alerts denied"
+        case .failed: "Retry alerts"
+        }
+    }
+
+    private var notificationSymbol: String {
+        switch notificationState {
+        case .registered: "bell.badge.fill"
+        case .denied: "bell.slash.fill"
+        default: "bell.fill"
+        }
+    }
+}
+
+private struct CaregiverConnectionBadge: View {
+    let status: AppModel.CaregiverLiveStatus
+
+    var body: some View {
+        let label: LocalizedStringResource = switch status {
+        case .connecting: "Connecting"
+        case .live: "Live"
+        case .paused: "Updates paused"
+        }
+        let symbol = status == .live ? "bolt.horizontal.circle.fill" : "exclamationmark.circle.fill"
+        Label(label, systemImage: symbol)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(.white.opacity(0.16), in: Capsule())
     }
 }
 
@@ -125,9 +265,9 @@ private struct CaregiverTabView: View {
             Tab("Access", systemImage: "person.text.rectangle") {
                 NavigationStack { AccessSummaryView(model: model) }
             }
-            if model.supportsDeviceAuthentication && capabilities.contains(.administerAccess) {
-                Tab("Device", systemImage: "ipad.and.iphone") {
-                    NavigationStack { DeviceManagementView(model: model) }
+            if model.canAdministerAccess {
+                Tab("Manage", systemImage: "person.badge.key.fill") {
+                    NavigationStack { AccessManagementView(model: model) }
                 }
             }
         }
@@ -334,6 +474,7 @@ private struct DecisionHistoryDetailView: View {
 private struct AccessSummaryView: View {
     @Bindable var model: AppModel
     @State private var showingSignOutConfirmation = false
+    @State private var showingDeactivationConfirmation = false
 
     var body: some View {
         List {
@@ -359,8 +500,11 @@ private struct AccessSummaryView: View {
 
                 if model.supportsDeviceAuthentication {
                     Section {
-                        Button("Sign out", role: .destructive) {
+                        Button("Sign out") {
                             showingSignOutConfirmation = true
+                        }
+                        Button("Deactivate account", role: .destructive) {
+                            showingDeactivationConfirmation = true
                         }
                     }
                 }
@@ -377,6 +521,213 @@ private struct AccessSummaryView: View {
         } message: {
             Text("The saved session will be removed from this device.")
         }
+        .confirmationDialog(
+            "Deactivate this account?",
+            isPresented: $showingDeactivationConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Deactivate account", role: .destructive) { model.deactivateAccount() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This immediately revokes this account’s resident access and connected resident devices. It cannot be undone in the app.")
+        }
+    }
+}
+
+private struct AccessManagementView: View {
+    @Bindable var model: AppModel
+    @State private var email = ""
+    @State private var relationship: AccessRelationship = .family
+    @State private var showingPhotoConsentConfirmation = false
+
+    private var capabilities: Set<ResidentCapability> {
+        switch relationship {
+        case .residentDevice, .family:
+            [.viewTimeline]
+        case .caregiver:
+            [.viewTimeline, .prepareDrafts, .confirmInformation, .manageHelpRequests]
+        case .administrator:
+            Set(ResidentCapability.allCases)
+        }
+    }
+
+    var body: some View {
+        List {
+            if model.canAdministerPhotoConsent {
+                Section("Resident photo permission") {
+                    LabeledContent("Event photo uploads") {
+                        Text(model.isPhotoConsentEnabled ? "Enabled" : "Not enabled")
+                            .foregroundStyle(model.isPhotoConsentEnabled ? .green : .secondary)
+                    }
+
+                    Text(
+                        model.isPhotoConsentEnabled
+                            ? "Caregivers can upload event photos. Turn this off to revoke active photo authorizations."
+                            : "Enable this only after the resident or authorized representative agrees to event photo uploads."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                    Button(model.isPhotoConsentEnabled ? "Disable photo uploads" : "Enable photo uploads") {
+                        showingPhotoConsentConfirmation = true
+                    }
+                    .disabled(model.photoConsentState == .saving || model.photoConsentState == .loading)
+
+                    if model.photoConsentState == .failed {
+                        Text("The photo permission could not be updated. Please try again.")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+
+            AccessInvitationCreationSection(
+                email: $email,
+                relationship: $relationship,
+                isSaving: model.accessAdministrationState == .saving,
+                onCreate: {
+                    model.createAccessInvitation(
+                        email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                        relationship: relationship,
+                        capabilities: capabilities
+                    )
+                    email = ""
+                }
+            )
+
+            if let created = model.createdAccessInvitation {
+                Section("Share this invitation once") {
+                    Text(created.token)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                    ShareLink(
+                        item: "Ask Me Companion invitation for \(created.email): \(created.token)",
+                        subject: Text("Ask Me Companion invitation")
+                    )
+                    Button("Hide invitation") { model.clearCreatedAccessInvitation() }
+                }
+            }
+
+            Section("Current access") {
+                if model.managedAccess.isEmpty {
+                    Text("No access grants are available.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.managedAccess) { access in
+                        ManagedAccessRow(
+                            access: access,
+                            onAction: { action in model.updateResidentAccess(access, action: action) }
+                        )
+                    }
+                }
+            }
+
+            Section("Invitations") {
+                if model.accessInvitations.isEmpty {
+                    Text("No invitations have been created.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.accessInvitations) { invitation in
+                        AccessInvitationRow(
+                            invitation: invitation,
+                            onRevoke: { model.revokeAccessInvitation(invitation) }
+                        )
+                    }
+                }
+            }
+        }
+        .navigationTitle("Manage access")
+        .confirmationDialog(
+            model.isPhotoConsentEnabled ? "Disable photo uploads?" : "Confirm photo permission?",
+            isPresented: $showingPhotoConsentConfirmation,
+            titleVisibility: .visible
+        ) {
+            if model.isPhotoConsentEnabled {
+                Button("Disable photo uploads", role: .destructive) {
+                    model.setPhotoConsentEnabled(false)
+                }
+            } else {
+                Button("Enable photo uploads") {
+                    model.setPhotoConsentEnabled(true)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                model.isPhotoConsentEnabled
+                    ? "This stops new uploads and revokes active photo authorizations."
+                    : "Confirm that the resident or their authorized representative agreed to event photo uploads."
+            )
+        }
+    }
+}
+
+private struct AccessInvitationCreationSection: View {
+    @Binding var email: String
+    @Binding var relationship: AccessRelationship
+    let isSaving: Bool
+    let onCreate: () -> Void
+
+    var body: some View {
+        Section("Invite someone") {
+            TextField("Email", text: $email)
+                .textContentType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.emailAddress)
+                .autocorrectionDisabled()
+            Picker("Relationship", selection: $relationship) {
+                Text("Family").tag(AccessRelationship.family)
+                Text("Caregiver").tag(AccessRelationship.caregiver)
+                Text("Administrator").tag(AccessRelationship.administrator)
+                Text("Resident device").tag(AccessRelationship.residentDevice)
+            }
+            Button("Create invitation", action: onCreate)
+                .disabled(isSaving || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+}
+
+private struct ManagedAccessRow: View {
+    let access: ManagedResidentAccess
+    let onAction: (ResidentAccessAction) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(access.displayName).font(.headline)
+            Text(access.relationship.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
+                .foregroundStyle(.secondary)
+            Menu("Manage") {
+                if access.suspendedAt == nil && access.revokedAt == nil {
+                    Button("Suspend") { onAction(.suspend) }
+                } else if access.suspendedAt != nil && access.revokedAt == nil {
+                    Button("Resume") { onAction(.resume) }
+                }
+                if access.revokedAt == nil {
+                    Button("Revoke", role: .destructive) { onAction(.revoke) }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct AccessInvitationRow: View {
+    let invitation: AccessInvitation
+    let onRevoke: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(invitation.invitedEmail).font(.headline)
+            Text(invitation.relationship.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
+                .foregroundStyle(.secondary)
+            Text(invitation.expiresAt, format: .dateTime.month().day().hour().minute())
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if invitation.acceptedAt == nil && invitation.revokedAt == nil && invitation.expiresAt > .now {
+                Button("Revoke invitation", role: .destructive, action: onRevoke)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 
@@ -1078,30 +1429,221 @@ private struct RequestsView: View {
                 ContentUnavailableView("No help requests", systemImage: "checkmark.circle")
             }
             ForEach(model.requests) { request in
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(request.questionSummary)
-                        .font(.headline)
-                    Text(request.lifecycle.rawValue.capitalized)
-                        .foregroundStyle(.secondary)
-                    Text(request.updatedAt, format: .relative(presentation: .named))
-                        .font(.footnote)
-                    HStack {
-                        Button("Acknowledge") { model.update(request, to: .acknowledged) }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(request.lifecycle == .acknowledged || request.lifecycle == .closed)
-                        Button("Close") { model.update(request, to: .closed) }
-                            .buttonStyle(.bordered)
-                        Menu("More") {
-                            Button("Mark delivery failed", role: .destructive) { model.update(request, to: .failed) }
-                            Button("Transfer to care team") { model.update(request, to: .sent) }
-                        }
-                    }
+                NavigationLink {
+                    HelpRequestDetailView(model: model, requestID: request.id)
+                } label: {
+                    HelpRequestRow(
+                        question: request.questionSummary,
+                        lifecycle: request.lifecycle,
+                        updatedAt: request.updatedAt
+                    )
                 }
-                .padding(.vertical, 6)
             }
         }
         .navigationTitle("Help requests")
         .refreshable { model.loadCaregiver() }
+    }
+}
+
+private struct HelpRequestRow: View {
+    let question: String
+    let lifecycle: HelpRequestLifecycle
+    let updatedAt: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(question)
+                .font(.headline)
+            HStack {
+                Text(lifecycle.rawValue.capitalized)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CompanionDesign.caregiverAccent)
+                Spacer()
+                Text(updatedAt, format: .relative(presentation: .named))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+private struct HelpRequestDetailView: View {
+    @Bindable var model: AppModel
+    let requestID: UUID
+    @State private var response = ""
+    @State private var showingTransferConfirmation = false
+
+    private var request: HelpRequestStatus? {
+        model.requests.first { $0.id == requestID }
+    }
+
+    var body: some View {
+        List {
+            if let request {
+                HelpRequestSummarySection(request: request)
+                HelpRequestLifecycleSection(request: request)
+
+                Section("Caregiver actions") {
+                    if canAcknowledge(request.lifecycle) {
+                        Button("Acknowledge request") { model.acknowledge(request) }
+                            .buttonStyle(.borderedProminent)
+                    }
+
+                    if request.lifecycle == .acknowledged || request.lifecycle == .responding {
+                        TextField("Write a resident-safe response", text: $response, axis: .vertical)
+                        Button("Send response") { model.respond(to: request, with: response) }
+                            .disabled(response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if request.lifecycle != .closed {
+                        Button("Transfer request") { showingTransferConfirmation = true }
+                        Button("Close request", role: .destructive) { model.close(request) }
+                            .disabled(request.lifecycle == .created || request.lifecycle == .routing || request.lifecycle == .sent)
+                    }
+                }
+
+                HelpRequestStaffSection(
+                    request: request,
+                    deliveryAttempts: model.notificationDeliveryAttempts[request.id] ?? []
+                )
+            } else {
+                ContentUnavailableView("Request unavailable", systemImage: "questionmark.folder")
+            }
+        }
+        .navigationTitle("Request details")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaPadding(.bottom, 56)
+        .refreshable { model.loadCaregiver() }
+        .confirmationDialog(
+            "Choose where to transfer this request",
+            isPresented: $showingTransferConfirmation,
+            titleVisibility: .visible
+        ) {
+            if let request {
+                ForEach(model.helpTransferTargets) { target in
+                    Button(target.isAvailable ? target.displayName : "\(target.displayName) — unavailable") {
+                        model.transfer(request, to: target)
+                    }
+                    .disabled(!target.isAvailable)
+                }
+                Button("Shared care-team queue") { model.transferToCareTeam(request) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Request could not be updated", isPresented: actionFailedBinding) {
+            Button("OK") { model.resetHelpRequestActionState() }
+        } message: {
+            Text("Check the connection and try again.")
+        }
+    }
+
+    private var actionFailedBinding: Binding<Bool> {
+        Binding(
+            get: { model.helpRequestActionState == .failed },
+            set: { if !$0 { model.resetHelpRequestActionState() } }
+        )
+    }
+
+    private func canAcknowledge(_ lifecycle: HelpRequestLifecycle) -> Bool {
+        [.created, .routing, .sent, .transferred].contains(lifecycle)
+    }
+}
+
+private struct HelpRequestSummarySection: View {
+    let request: HelpRequestStatus
+
+    var body: some View {
+        Section("Resident request") {
+            Text(request.questionSummary)
+                .font(.title3.weight(.semibold))
+            if let response = request.staffResponse {
+                LabeledContent("Caregiver response", value: response)
+            }
+        }
+    }
+}
+
+private struct HelpRequestLifecycleSection: View {
+    let request: HelpRequestStatus
+
+    var body: some View {
+        Section("Status") {
+            LabeledContent("Current", value: request.lifecycle.rawValue.capitalized)
+            LabeledContent("Created") {
+                Text(request.createdAt, format: .dateTime.month().day().hour().minute())
+            }
+            if let acknowledgedAt = request.acknowledgedAt {
+                LabeledContent("Acknowledged") {
+                    Text(acknowledgedAt, format: .dateTime.month().day().hour().minute())
+                }
+            }
+            if let closedAt = request.closedAt {
+                LabeledContent("Closed") {
+                    Text(closedAt, format: .dateTime.month().day().hour().minute())
+                }
+            }
+        }
+    }
+}
+
+private struct HelpRequestStaffSection: View {
+    let request: HelpRequestStatus
+    let deliveryAttempts: [NotificationDeliveryAttempt]
+
+    var body: some View {
+        Section {
+            if request.recipients.isEmpty {
+                Text("No individual caregiver assignment")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(request.recipients) { recipient in
+                    LabeledContent(recipient.displayName, value: recipient.role.capitalized)
+                }
+            }
+            if let failureReason = request.failureReason {
+                LabeledContent("Delivery issue", value: failureReason)
+            }
+            if deliveryAttempts.isEmpty {
+                Text("No external delivery attempts")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(deliveryAttempts) { attempt in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(attempt.provider.uppercased())
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text(attempt.status.displayDeliveryStatus)
+                                .font(.subheadline)
+                        }
+                        Text("Attempt \(attempt.attemptNumber) · \(attempt.attemptedAt, format: .dateTime.month().day().hour().minute())")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        if let failureCode = attempt.failureCode {
+                            Text("Provider code: \(failureCode)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        } header: {
+            Label("Staff only", systemImage: "lock.fill")
+        } footer: {
+            Text("Provider acceptance and delivery attempts never count as caregiver acknowledgement.")
+        }
+    }
+}
+
+private extension String {
+    var displayDeliveryStatus: String {
+        switch self {
+        case "providerAccepted": "Accepted by provider"
+        case "retrying": "Retry scheduled"
+        default: replacingOccurrences(of: "_", with: " ").capitalized
+        }
     }
 }
 

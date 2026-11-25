@@ -1,0 +1,3 @@
+-- Historical migration retained so linked migration ordering stays stable.
+-- Development Auth users are provisioned through scripts/provision-development-accounts.mjs.
+-- Credentials must never be placed in a migration.

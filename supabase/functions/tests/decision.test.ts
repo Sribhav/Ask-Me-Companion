@@ -76,6 +76,23 @@ test("returns one current confirmed event", () => {
   assert.equal(decision.selectedEvent?.resident_summary, "Lunch is at noon.")
 })
 
+test("lunch does not conflict with a confirmed dinner", () => {
+  const dinnerID = "20000000-0000-0000-0000-000000000003"
+  const decision = decideQuestion(
+    "lunch",
+    [
+      event(),
+      event({ id: dinnerID, starts_at: "2026-10-31T22:00:00Z", resident_summary: "Dinner is at 6:00 PM." }),
+    ],
+    [confirmation(), confirmation({ event_id: dinnerID })],
+    now,
+    timezone,
+  )
+
+  assert.equal(decision.reason, "exactMatch")
+  assert.equal(decision.selectedEvent?.resident_summary, "Lunch is at noon.")
+})
+
 test("never promotes a draft to a confirmed answer", () => {
   const decision = decideQuestion(
     "visit",

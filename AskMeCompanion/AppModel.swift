@@ -24,6 +24,23 @@ final class AppModel {
         case idle
         case sending
         case sent
+        case completing
+        case completed
+        case failed
+    }
+
+    enum AccountCreationState: Equatable {
+        case idle
+        case creating
+        case emailConfirmationRequired
+        case failed
+    }
+
+    enum AccessAdministrationState: Equatable {
+        case idle
+        case loading
+        case ready
+        case saving
         case failed
     }
 
@@ -31,6 +48,27 @@ final class AppModel {
         case idle
         case loading
         case ready
+        case denied
+        case failed
+    }
+
+    enum CaregiverLiveStatus: Equatable {
+        case connecting
+        case live
+        case paused
+    }
+
+    enum HelpRequestActionState: Equatable {
+        case idle
+        case saving
+        case saved
+        case failed
+    }
+
+    enum NotificationRegistrationState: Equatable {
+        case idle
+        case requesting
+        case registered
         case denied
         case failed
     }
@@ -64,6 +102,14 @@ final class AppModel {
         case uploading
         case uploaded
         case consentRequired
+        case failed
+    }
+
+    enum PhotoConsentState: Equatable {
+        case idle
+        case loading
+        case ready
+        case saving
         case failed
     }
 
@@ -109,7 +155,16 @@ final class AppModel {
     var authenticationState: AuthenticationState
     var signInEmail = ""
     var signInPassword = ""
+    var registrationDisplayName = ""
+    var accountCreationState: AccountCreationState = .idle
+    var invitationToken = ""
+    var passwordRecoveryToken = ""
+    var recoveredPassword = ""
     var passwordRecoveryState: PasswordRecoveryState = .idle
+    var accessAdministrationState: AccessAdministrationState = .idle
+    var managedAccess: [ManagedResidentAccess] = []
+    var accessInvitations: [AccessInvitation] = []
+    var createdAccessInvitation: CreatedAccessInvitation?
     var snapshot: ResidentSnapshot?
     var snapshotState: ResidentSnapshotState = .idle
     var residentState: ResidentState = .idle
@@ -117,12 +172,18 @@ final class AppModel {
     var caregiverAccessState: CaregiverAccessState = .idle
     var caregiverAccessContext: CaregiverAccessContext?
     var selectedAccessGrant: ResidentAccessGrant?
+    var caregiverLiveStatus: CaregiverLiveStatus = .connecting
+    var isCaregiverAvailable = true
+    var helpRequestActionState: HelpRequestActionState = .idle
+    var notificationRegistrationState: NotificationRegistrationState = .idle
     var facts: [CareFact] = []
     var residentSafeFacts: [CareFact] = []
     var confirmationReviewIssues: [ConfirmationReviewIssue] = []
     var decisionHistory: [StaffDecisionHistoryItem] = []
     var unresolvedDecisions: [StaffDecisionHistoryItem] = []
     var requests: [HelpRequestStatus] = []
+    var notificationDeliveryAttempts: [UUID: [NotificationDeliveryAttempt]] = [:]
+    var helpTransferTargets: [HelpTransferTarget] = []
     var auditEntries: [AuditEntry] = [] {
         didSet { recomputeAuditFilter() }
     }
@@ -143,6 +204,8 @@ final class AppModel {
     var confirmationState: ConfirmationState = .idle
     var eventLifecycleState: EventLifecycleState = .idle
     var eventPhotoUploadState: EventPhotoUploadState = .idle
+    var photoConsentState: PhotoConsentState = .idle
+    var isPhotoConsentEnabled = false
 
     private var helpIdempotencyKey: UUID?
     private var activeRequestID: UUID?
@@ -152,6 +215,8 @@ final class AppModel {
     private var helpRequestTask: Task<Void, Never>?
     private var helpStatusRefreshTask: Task<Void, Never>?
     private var helpPollingTask: Task<Void, Never>?
+    private var caregiverLiveRefreshTask: Task<Void, Never>?
+    private var caregiverRefreshGeneration = 0
 
     var hasActiveHelpRequest: Bool {
         activeRequestID != nil
@@ -179,6 +244,16 @@ final class AppModel {
 
     var canUploadEventPhotos: Bool {
         service is any EventPhotoUploadingService && (canPrepareDrafts || canConfirmInformation)
+    }
+
+    var canAdministerAccess: Bool {
+        service is any AccessAdministrationService
+            && selectedAccessGrant?.capabilities.contains(.administerAccess) == true
+    }
+
+    var canAdministerPhotoConsent: Bool {
+        service is any PhotoConsentAdministrationService
+            && selectedAccessGrant?.capabilities.contains(.administerAccess) == true
     }
 
     init(service: any CompanionService) {
@@ -215,12 +290,71 @@ final class AppModel {
             guard let self else { return }
             do {
                 try await authenticationService.signIn(email: email, password: password)
+                let pendingInvitation = invitationToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !pendingInvitation.isEmpty,
+                   let accessService = service as? any AccessAdministrationService {
+                    try await accessService.acceptAccessInvitation(
+                        token: pendingInvitation,
+                        deviceIdentifierHash: nil
+                    )
+                    invitationToken = ""
+                }
                 signInPassword = ""
                 authenticationState = .authenticated
                 loadResident()
             } catch {
                 signInPassword = ""
                 authenticationState = .failed(Self.authenticationFailure(for: error))
+            }
+        }
+    }
+
+    func register() {
+        guard let authenticationService = service as? any DeviceAuthenticationService,
+              accountCreationState != .creating else { return }
+        let email = signInEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = registrationDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty, !name.isEmpty, signInPassword.count >= 8 else { return }
+
+        accountCreationState = .creating
+        let password = signInPassword
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let outcome = try await authenticationService.register(
+                    email: email,
+                    password: password,
+                    displayName: name
+                )
+                signInPassword = ""
+                switch outcome {
+                case .authenticated:
+                    authenticationState = .authenticated
+                    accountCreationState = .idle
+                case .emailConfirmationRequired:
+                    accountCreationState = .emailConfirmationRequired
+                }
+            } catch {
+                signInPassword = ""
+                accountCreationState = .failed
+            }
+        }
+    }
+
+    func acceptInvitation() {
+        guard let accessService = service as? any AccessAdministrationService else { return }
+        let token = invitationToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return }
+        accessAdministrationState = .saving
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await accessService.acceptAccessInvitation(token: token, deviceIdentifierHash: nil)
+                invitationToken = ""
+                accessAdministrationState = .ready
+                loadCaregiver()
+            } catch {
+                accessAdministrationState = .failed
             }
         }
     }
@@ -245,7 +379,37 @@ final class AppModel {
         }
     }
 
+    func completePasswordRecovery() {
+        guard let authenticationService = service as? any DeviceAuthenticationService,
+              passwordRecoveryState != .completing else { return }
+        let email = signInEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = passwordRecoveryToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty, !token.isEmpty, recoveredPassword.count >= 8 else { return }
+
+        passwordRecoveryState = .completing
+        let password = recoveredPassword
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await authenticationService.completePasswordRecovery(
+                    email: email,
+                    token: token,
+                    newPassword: password
+                )
+                passwordRecoveryToken = ""
+                recoveredPassword = ""
+                passwordRecoveryState = .completed
+                authenticationState = .authenticated
+            } catch {
+                recoveredPassword = ""
+                passwordRecoveryState = .failed
+            }
+        }
+    }
+
     func resetPasswordRecovery() {
+        passwordRecoveryToken = ""
+        recoveredPassword = ""
         passwordRecoveryState = .idle
     }
 
@@ -253,20 +417,63 @@ final class AppModel {
         authenticationState = .signInRequired
     }
 
+    func deactivateAccount() {
+        guard let authenticationService = service as? any DeviceAuthenticationService else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                if let notificationService = service as? any NotificationEndpointService,
+                   let tokenData = CaregiverNotificationRegistration.shared.currentDeviceToken {
+                    try? await notificationService.revokeNotificationEndpoint(
+                        deviceToken: Self.deviceTokenString(tokenData)
+                    )
+                }
+                try await authenticationService.deactivateAccount()
+                CaregiverNotificationRegistration.shared.unregister()
+                cancelResidentTasks()
+                snapshot = nil
+                clearCaregiverData()
+                authenticationState = .signInRequired
+            } catch {
+                authenticationState = .failed(Self.authenticationFailure(for: error))
+            }
+        }
+    }
+
     func signOut() {
         guard let authenticationService = service as? any DeviceAuthenticationService else { return }
+        if let notificationService = service as? any NotificationEndpointService,
+           let tokenData = CaregiverNotificationRegistration.shared.currentDeviceToken {
+            let token = Self.deviceTokenString(tokenData)
+            Task { [weak self] in
+                try? await notificationService.revokeNotificationEndpoint(deviceToken: token)
+                self?.completeSignOut(using: authenticationService)
+            }
+            return
+        }
+        completeSignOut(using: authenticationService)
+    }
+
+    private func completeSignOut(using authenticationService: any DeviceAuthenticationService) {
         do {
             try authenticationService.signOut()
+            CaregiverNotificationRegistration.shared.unregister()
             cancelResidentTasks()
+            stopCaregiverLiveUpdates()
             snapshot = nil
             snapshotState = .idle
             residentState = .idle
+            clearCaregiverData()
             signInEmail = ""
             signInPassword = ""
             authenticationState = .signInRequired
         } catch {
             authenticationState = .failed(.unavailable)
         }
+    }
+
+    private static func deviceTokenString(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
     }
 
     static func authenticationFailure(for error: any Error) -> AuthenticationFailure {
@@ -335,6 +542,9 @@ final class AppModel {
 
         questionTask?.cancel()
         stopHelpPolling()
+        helpRequestTask?.cancel()
+        helpIdempotencyKey = nil
+        activeRequestID = nil
         question = trimmed
         if Self.isTodayOverviewQuestion(trimmed) {
             showToday()
@@ -480,6 +690,7 @@ final class AppModel {
     }
 
     func loadCaregiver() {
+        stopCaregiverLiveUpdates()
         caregiverAccessState = .loading
         Task {
             do {
@@ -499,7 +710,9 @@ final class AppModel {
                 selectedAccessGrant = grant
                 try service.selectCaregiverResident(grant.residentID)
                 try await loadCaregiverData(for: grant)
+                isCaregiverAvailable = (try? await service.caregiverAvailability()) ?? true
                 caregiverAccessState = .ready
+                startCaregiverLiveUpdates(for: grant)
             } catch SupabaseServiceError.caregiverOperationUnavailable {
                 caregiverAccessContext = nil
                 selectedAccessGrant = nil
@@ -519,13 +732,16 @@ final class AppModel {
             return
         }
 
+        stopCaregiverLiveUpdates()
         selectedAccessGrant = grant
         caregiverAccessState = .loading
         Task {
             do {
                 try service.selectCaregiverResident(grant.residentID)
                 try await loadCaregiverData(for: grant)
+                isCaregiverAvailable = (try? await service.caregiverAvailability()) ?? true
                 caregiverAccessState = .ready
+                startCaregiverLiveUpdates(for: grant)
             } catch {
                 clearCaregiverData()
                 caregiverAccessState = .failed
@@ -552,11 +768,17 @@ final class AppModel {
         if grant.capabilities.contains(.manageHelpRequests) {
             do {
                 requests = try await service.allHelpRequests()
+                await loadNotificationDeliveryAttempts()
+                await loadHelpTransferTargets()
             } catch SupabaseServiceError.caregiverOperationUnavailable {
                 requests = []
+                notificationDeliveryAttempts = [:]
+                helpTransferTargets = []
             }
         } else {
             requests = []
+            notificationDeliveryAttempts = [:]
+            helpTransferTargets = []
         }
 
         if canManageFacts || grant.capabilities.contains(.manageHelpRequests) {
@@ -568,18 +790,276 @@ final class AppModel {
         } else {
             auditEntries = []
         }
+
+        if grant.capabilities.contains(.administerAccess),
+           let accessService = service as? any AccessAdministrationService {
+            managedAccess = try await accessService.managedResidentAccess()
+            accessInvitations = try await accessService.accessInvitations()
+            accessAdministrationState = .ready
+        } else {
+            managedAccess = []
+            accessInvitations = []
+            accessAdministrationState = .idle
+        }
+
+        if grant.capabilities.contains(.administerAccess),
+           let consentService = service as? any PhotoConsentAdministrationService {
+            photoConsentState = .loading
+            isPhotoConsentEnabled = try await consentService.photoConsentEnabled()
+            photoConsentState = .ready
+        } else {
+            isPhotoConsentEnabled = false
+            photoConsentState = .idle
+        }
+    }
+
+    private func loadNotificationDeliveryAttempts() async {
+        guard let deliveryService = service as? any NotificationDeliveryAttemptService else {
+            notificationDeliveryAttempts = [:]
+            return
+        }
+        var attemptsByRequest: [UUID: [NotificationDeliveryAttempt]] = [:]
+        for request in requests {
+            attemptsByRequest[request.id] = (try? await deliveryService.notificationDeliveryAttempts(for: request.id)) ?? []
+        }
+        notificationDeliveryAttempts = attemptsByRequest
+    }
+
+    private func loadHelpTransferTargets() async {
+        guard let transferService = service as? any HelpRequestTransferService else {
+            helpTransferTargets = []
+            return
+        }
+        helpTransferTargets = (try? await transferService.eligibleHelpTransferTargets()) ?? []
+    }
+
+    func createAccessInvitation(
+        email: String,
+        relationship: AccessRelationship,
+        capabilities: Set<ResidentCapability>
+    ) {
+        guard let accessService = service as? any AccessAdministrationService,
+              canAdministerAccess else { return }
+        accessAdministrationState = .saving
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                createdAccessInvitation = try await accessService.createAccessInvitation(
+                    email: email,
+                    relationship: relationship,
+                    capabilities: capabilities
+                )
+                managedAccess = try await accessService.managedResidentAccess()
+                accessInvitations = try await accessService.accessInvitations()
+                accessAdministrationState = .ready
+            } catch {
+                accessAdministrationState = .failed
+            }
+        }
+    }
+
+    func updateResidentAccess(_ access: ManagedResidentAccess, action: ResidentAccessAction) {
+        guard let accessService = service as? any AccessAdministrationService,
+              canAdministerAccess else { return }
+        accessAdministrationState = .saving
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await accessService.updateResidentAccess(id: access.id, action: action)
+                managedAccess = try await accessService.managedResidentAccess()
+                accessAdministrationState = .ready
+            } catch {
+                accessAdministrationState = .failed
+            }
+        }
+    }
+
+    func revokeAccessInvitation(_ invitation: AccessInvitation) {
+        guard let accessService = service as? any AccessAdministrationService,
+              canAdministerAccess else { return }
+        accessAdministrationState = .saving
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await accessService.revokeAccessInvitation(id: invitation.id)
+                accessInvitations = try await accessService.accessInvitations()
+                accessAdministrationState = .ready
+            } catch {
+                accessAdministrationState = .failed
+            }
+        }
+    }
+
+    func clearCreatedAccessInvitation() {
+        createdAccessInvitation = nil
+    }
+
+    func setPhotoConsentEnabled(_ enabled: Bool) {
+        guard let consentService = service as? any PhotoConsentAdministrationService,
+              canAdministerPhotoConsent,
+              photoConsentState != .saving else { return }
+        photoConsentState = .saving
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                isPhotoConsentEnabled = try await consentService.setPhotoConsentEnabled(enabled)
+                photoConsentState = .ready
+            } catch {
+                photoConsentState = .failed
+            }
+        }
+    }
+
+    func setCaregiverAvailability(_ isAvailable: Bool) {
+        guard selectedAccessGrant?.capabilities.contains(.manageHelpRequests) == true else { return }
+        let previousValue = isCaregiverAvailable
+        isCaregiverAvailable = isAvailable
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await service.setCaregiverAvailability(isAvailable)
+            } catch {
+                isCaregiverAvailable = previousValue
+            }
+        }
+    }
+
+    func requestCaregiverNotifications() {
+        guard service is any NotificationEndpointService,
+              notificationRegistrationState != .requesting else { return }
+        notificationRegistrationState = .requesting
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let authorized = try await CaregiverNotificationRegistration.shared.requestAuthorizationAndRegister()
+                if !authorized {
+                    notificationRegistrationState = .denied
+                }
+            } catch {
+                notificationRegistrationState = .failed
+            }
+        }
+    }
+
+    func registerCaregiverDeviceToken(_ data: Data) {
+        guard authenticationState == .authenticated,
+              let notificationService = service as? any NotificationEndpointService,
+              let bundleID = Bundle.main.bundleIdentifier else { return }
+        let token = Self.deviceTokenString(data)
+        #if DEBUG
+        let environment = APNsEnvironment.sandbox
+        #else
+        let environment = APNsEnvironment.production
+        #endif
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await notificationService.registerNotificationEndpoint(
+                    deviceToken: token,
+                    environment: environment,
+                    bundleID: bundleID
+                )
+                notificationRegistrationState = .registered
+            } catch {
+                notificationRegistrationState = .failed
+            }
+        }
+    }
+
+    func remoteNotificationRegistrationFailed() {
+        notificationRegistrationState = .failed
+    }
+
+    private func startCaregiverLiveUpdates(for grant: ResidentAccessGrant) {
+        stopCaregiverLiveUpdates()
+        caregiverRefreshGeneration += 1
+        let generation = caregiverRefreshGeneration
+        caregiverLiveStatus = .connecting
+        if let streamingService = service as? any CaregiverChangeStreamingService {
+            caregiverLiveRefreshTask = Task { [weak self] in
+                guard let self else { return }
+                for await change in streamingService.caregiverChanges() {
+                    guard !Task.isCancelled,
+                          generation == caregiverRefreshGeneration,
+                          selectedAccessGrant?.id == grant.id else { return }
+                    switch change {
+                    case .connected:
+                        caregiverLiveStatus = .live
+                    case .connectionLost:
+                        caregiverLiveStatus = .paused
+                        try? await Task.sleep(for: .seconds(5))
+                        guard !Task.isCancelled,
+                              generation == caregiverRefreshGeneration,
+                              selectedAccessGrant?.id == grant.id else { return }
+                        try? await loadCaregiverData(for: grant)
+                    case .facts, .decisions, .requests, .audit, .access:
+                        do {
+                            try await loadCaregiverData(for: grant)
+                            caregiverLiveStatus = .live
+                        } catch {
+                            caregiverLiveStatus = .paused
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        caregiverLiveStatus = .live
+        caregiverLiveRefreshTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled,
+                          generation == caregiverRefreshGeneration,
+                          selectedAccessGrant?.id == grant.id else { return }
+                    try await loadCaregiverData(for: grant)
+                    caregiverLiveStatus = .live
+                } catch is CancellationError {
+                    return
+                } catch {
+                    caregiverLiveStatus = .paused
+                }
+            }
+        }
+    }
+
+    func pauseCaregiverLiveUpdates() {
+        stopCaregiverLiveUpdates()
+        if caregiverAccessState == .ready {
+            caregiverLiveStatus = .connecting
+        }
+    }
+
+    private func stopCaregiverLiveUpdates() {
+        caregiverLiveRefreshTask?.cancel()
+        caregiverLiveRefreshTask = nil
+        (service as? any CaregiverChangeStreamingService)?.stopCaregiverChanges()
+        caregiverRefreshGeneration += 1
     }
 
     private func clearCaregiverData() {
+        stopCaregiverLiveUpdates()
         facts = []
         residentSafeFacts = []
         decisionHistory = []
         unresolvedDecisions = []
         requests = []
+        notificationDeliveryAttempts = [:]
+        helpTransferTargets = []
         auditEntries = []
+        managedAccess = []
+        accessInvitations = []
+        createdAccessInvitation = nil
+        accessAdministrationState = .idle
+        isPhotoConsentEnabled = false
+        photoConsentState = .idle
         auditActorFilter = ""
         auditActionFilter = ""
         auditDateRange = .all
+        caregiverLiveStatus = .connecting
+        helpRequestActionState = .idle
     }
 
     static func residentSafeFacts(from facts: [CareFact], now: Date = Date()) -> [CareFact] {
@@ -877,15 +1357,62 @@ final class AppModel {
         eventPhotoUploadState = .idle
     }
 
-    func update(_ request: HelpRequestStatus, to lifecycle: HelpRequestLifecycle) {
-        guard selectedAccessGrant?.capabilities.contains(.manageHelpRequests) == true else { return }
-        Task {
-            try? await service.updateHelpRequest(
+    func acknowledge(_ request: HelpRequestStatus) {
+        performHelpRequestAction { try await self.service.acknowledgeHelpRequest(id: request.id) }
+    }
+
+    func respond(to request: HelpRequestStatus, with response: String) {
+        let cleaned = response.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        performHelpRequestAction { try await self.service.respondToHelpRequest(id: request.id, response: cleaned) }
+    }
+
+    func transferToCareTeam(_ request: HelpRequestStatus) {
+        performHelpRequestAction {
+            try await self.service.transferHelpRequestToCareTeam(
                 id: request.id,
-                lifecycle: lifecycle,
-                response: lifecycle == .acknowledged ? "Erica is checking now." : nil
+                reason: "Transferred by caregiver"
             )
-            loadCaregiver()
+        }
+    }
+
+    func transfer(_ request: HelpRequestStatus, to target: HelpTransferTarget) {
+        guard let transferService = service as? any HelpRequestTransferService else {
+            helpRequestActionState = .failed
+            return
+        }
+        performHelpRequestAction {
+            try await transferService.transferHelpRequest(
+                id: request.id,
+                to: target.id,
+                reason: "Transferred by caregiver"
+            )
+        }
+    }
+
+    func close(_ request: HelpRequestStatus) {
+        performHelpRequestAction { try await self.service.closeHelpRequest(id: request.id) }
+    }
+
+    func resetHelpRequestActionState() {
+        helpRequestActionState = .idle
+    }
+
+    private func performHelpRequestAction(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard selectedAccessGrant?.capabilities.contains(.manageHelpRequests) == true,
+              helpRequestActionState != .saving else { return }
+        helpRequestActionState = .saving
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await operation()
+                if let grant = selectedAccessGrant {
+                    try await loadCaregiverData(for: grant)
+                }
+                helpRequestActionState = .saved
+            } catch {
+                helpRequestActionState = .failed
+            }
         }
     }
 

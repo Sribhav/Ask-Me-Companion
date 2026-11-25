@@ -2,22 +2,32 @@
 -- Roles describe the relationship; capabilities authorize each operation.
 
 alter table public.resident_access
-    add column capabilities text[] not null default '{}'::text[],
-    add column accepted_at timestamptz,
-    add column suspended_at timestamptz,
-    add column suspension_reason text;
+    add column if not exists capabilities text[] not null default '{}'::text[],
+    add column if not exists accepted_at timestamptz,
+    add column if not exists suspended_at timestamptz,
+    add column if not exists suspension_reason text;
 
-alter table public.resident_access
-    add constraint resident_access_capabilities_check
-        check (
-            capabilities <@ array[
-                'view_timeline',
-                'prepare_drafts',
-                'confirm_information',
-                'manage_help_requests',
-                'administer_access'
-            ]::text[]
-        );
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'resident_access_capabilities_check'
+          and conrelid = 'public.resident_access'::regclass
+    ) then
+        alter table public.resident_access
+            add constraint resident_access_capabilities_check
+                check (
+                    capabilities <@ array[
+                        'view_timeline',
+                        'prepare_drafts',
+                        'confirm_information',
+                        'manage_help_requests',
+                        'administer_access'
+                    ]::text[]
+                );
+    end if;
+end;
+$$;
 
 -- Existing grants predate invitation acceptance and capability storage. Preserve
 -- their effective access while making future authorization explicit.
@@ -36,11 +46,19 @@ set accepted_at = granted_at,
     end
 where status = 'active';
 
-alter table public.resident_access
-    add constraint resident_access_lifecycle_check
-        check (
-            suspended_at is null or accepted_at is not null
-        );
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'resident_access_lifecycle_check'
+          and conrelid = 'public.resident_access'::regclass
+    ) then
+        alter table public.resident_access
+            add constraint resident_access_lifecycle_check
+                check (suspended_at is null or accepted_at is not null);
+    end if;
+end;
+$$;
 
 create or replace function private.has_resident_capability(
     target_resident_id uuid,
@@ -71,12 +89,14 @@ $$;
 revoke execute on function private.has_resident_capability(uuid, text) from public;
 grant execute on function private.has_resident_capability(uuid, text) to authenticated;
 
-drop policy "caregivers read events" on public.events;
+drop policy if exists "caregivers read events" on public.events;
+drop policy if exists "capability holders read events" on public.events;
 create policy "capability holders read events"
 on public.events for select to authenticated
 using (private.has_resident_capability(resident_id, 'view_timeline'));
 
-drop policy "caregivers create event drafts" on public.events;
+drop policy if exists "caregivers create event drafts" on public.events;
+drop policy if exists "capability holders create event drafts" on public.events;
 create policy "capability holders create event drafts"
 on public.events for insert to authenticated
 with check (
@@ -86,7 +106,8 @@ with check (
     and created_by = (select auth.uid())
 );
 
-drop policy "caregivers update events" on public.events;
+drop policy if exists "caregivers update events" on public.events;
+drop policy if exists "capability holders update events" on public.events;
 create policy "capability holders update events"
 on public.events for update to authenticated
 using (
@@ -101,12 +122,13 @@ with check (
     and updated_by = (select auth.uid())
 );
 
-drop policy "caregivers read event history" on public.event_revisions;
+drop policy if exists "caregivers read event history" on public.event_revisions;
+drop policy if exists "timeline capability reads event history" on public.event_revisions;
 create policy "timeline capability reads event history"
 on public.event_revisions for select to authenticated
 using (private.has_resident_capability(resident_id, 'view_timeline'));
 
-drop policy "authorized users read confirmations" on public.confirmations;
+drop policy if exists "authorized users read confirmations" on public.confirmations;
 create policy "authorized users read confirmations"
 on public.confirmations for select to authenticated
 using (
@@ -118,7 +140,8 @@ using (
     )
 );
 
-drop policy "caregivers create confirmations" on public.confirmations;
+drop policy if exists "caregivers create confirmations" on public.confirmations;
+drop policy if exists "confirmation capability creates confirmations" on public.confirmations;
 create policy "confirmation capability creates confirmations"
 on public.confirmations for insert to authenticated
 with check (
@@ -127,7 +150,8 @@ with check (
     and revoked_at is null
 );
 
-drop policy "caregivers revoke confirmations" on public.confirmations;
+drop policy if exists "caregivers revoke confirmations" on public.confirmations;
+drop policy if exists "confirmation capability revokes confirmations" on public.confirmations;
 create policy "confirmation capability revokes confirmations"
 on public.confirmations for update to authenticated
 using (private.has_resident_capability(resident_id, 'confirm_information'))
@@ -137,12 +161,14 @@ with check (
     and revoked_by = (select auth.uid())
 );
 
-drop policy "caregivers read answer decisions" on public.answer_decisions;
+drop policy if exists "caregivers read answer decisions" on public.answer_decisions;
+drop policy if exists "confirmation capability reads answer decisions" on public.answer_decisions;
 create policy "confirmation capability reads answer decisions"
 on public.answer_decisions for select to authenticated
 using (private.has_resident_capability(resident_id, 'confirm_information'));
 
-drop policy "caregivers read decision checks" on public.decision_checks;
+drop policy if exists "caregivers read decision checks" on public.decision_checks;
+drop policy if exists "confirmation capability reads decision checks" on public.decision_checks;
 create policy "confirmation capability reads decision checks"
 on public.decision_checks for select to authenticated
 using (
@@ -153,7 +179,7 @@ using (
     )
 );
 
-drop policy "authorized users read help requests" on public.help_requests;
+drop policy if exists "authorized users read help requests" on public.help_requests;
 create policy "authorized users read help requests"
 on public.help_requests for select to authenticated
 using (
@@ -161,7 +187,7 @@ using (
     or private.has_resident_capability(resident_id, 'manage_help_requests')
 );
 
-drop policy "authorized users read help recipients" on public.help_recipients;
+drop policy if exists "authorized users read help recipients" on public.help_recipients;
 create policy "authorized users read help recipients"
 on public.help_recipients for select to authenticated
 using (
@@ -175,7 +201,8 @@ using (
     )
 );
 
-drop policy "caregivers read notification attempts" on public.notification_attempts;
+drop policy if exists "caregivers read notification attempts" on public.notification_attempts;
+drop policy if exists "help capability reads notification attempts" on public.notification_attempts;
 create policy "help capability reads notification attempts"
 on public.notification_attempts for select to authenticated
 using (
@@ -186,7 +213,8 @@ using (
     )
 );
 
-drop policy "caregivers read audit entries" on public.audit_entries;
+drop policy if exists "caregivers read audit entries" on public.audit_entries;
+drop policy if exists "authorized capability holders read audit entries" on public.audit_entries;
 create policy "authorized capability holders read audit entries"
 on public.audit_entries for select to authenticated
 using (

@@ -3,7 +3,10 @@ begin;
 set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(60);
+select plan(74);
+
+create temporary table invitation_test_token (token text not null);
+grant select, insert on invitation_test_token to authenticated;
 
 select results_eq(
     $$select count(*) from storage.buckets where id = 'event-photos' and not public and file_size_limit = 5242880$$,
@@ -18,7 +21,8 @@ insert into auth.users (id, email) values
     ('a0000000-0000-0000-0000-000000000004', 'revoked@test.invalid'),
     ('a0000000-0000-0000-0000-000000000005', 'expired@test.invalid'),
     ('a0000000-0000-0000-0000-000000000006', 'family@test.invalid'),
-    ('a0000000-0000-0000-0000-000000000007', 'admin@test.invalid');
+    ('a0000000-0000-0000-0000-000000000007', 'admin@test.invalid'),
+    ('a0000000-0000-0000-0000-000000000008', 'invited@test.invalid');
 
 insert into public.user_profiles (user_id, display_name) values
     ('a0000000-0000-0000-0000-000000000001', 'Resident device'),
@@ -27,7 +31,9 @@ insert into public.user_profiles (user_id, display_name) values
     ('a0000000-0000-0000-0000-000000000004', 'Revoked caregiver'),
     ('a0000000-0000-0000-0000-000000000005', 'Expired caregiver'),
     ('a0000000-0000-0000-0000-000000000006', 'Family member'),
-    ('a0000000-0000-0000-0000-000000000007', 'Administrator');
+    ('a0000000-0000-0000-0000-000000000007', 'Administrator'),
+    ('a0000000-0000-0000-0000-000000000008', 'Invited family')
+on conflict (user_id) do update set display_name = excluded.display_name;
 
 insert into public.residents (id, display_name, timezone_identifier) values
     ('b0000000-0000-0000-0000-000000000001', 'Resident One', 'America/New_York'),
@@ -623,6 +629,136 @@ select results_eq(
       returning purpose$$,
     array['updated-care-team'::text],
     'admin updates media authorization for an assigned resident'
+);
+
+select results_eq(
+    $$insert into invitation_test_token (token)
+      select public.create_access_invitation(
+        'b0000000-0000-0000-0000-000000000001',
+        'invited@test.invalid',
+        'family',
+        array['view_timeline'],
+        24
+      )
+      returning length(token)$$,
+    array[48],
+    'access administrator creates a time-limited family invitation'
+);
+select throws_ok(
+    $$select public.create_access_invitation(
+        'b0000000-0000-0000-0000-000000000001',
+        'invalid@test.invalid',
+        'family',
+        array['manage_help_requests'],
+        24
+      )$$,
+    '22023',
+    'capabilities are invalid for this relationship',
+    'family invitations cannot receive caregiver capabilities'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000002';
+select throws_ok(
+    $$select public.create_access_invitation(
+        'b0000000-0000-0000-0000-000000000001',
+        'other@test.invalid',
+        'family',
+        array['view_timeline'],
+        24
+      )$$,
+    '42501',
+    'access administration is not available',
+    'caregiver without access-administration capability cannot invite'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000008';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000008","email":"wrong@test.invalid"}';
+select throws_ok(
+    $$select public.accept_access_invitation(
+        (select token from invitation_test_token limit 1), null
+      )$$,
+    '42501',
+    'invitation belongs to another account',
+    'an invitation cannot be accepted by a different email address'
+);
+
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000008","email":"invited@test.invalid"}';
+select ok(
+    (select public.accept_access_invitation(
+        (select token from invitation_test_token limit 1), null
+     )) is not null,
+    'invited account accepts the resident-scoped invitation'
+);
+select results_eq(
+    $$select count(*) from public.resident_access
+      where resident_id = 'b0000000-0000-0000-0000-000000000001'
+        and status = 'active'$$,
+    array[1::bigint],
+    'invited account sees only its accepted active grant'
+);
+select ok(
+    private.has_resident_capability(
+        'b0000000-0000-0000-0000-000000000001', 'view_timeline'
+    ),
+    'accepted family invitation activates its explicit timeline capability'
+);
+select throws_ok(
+    $$select public.update_resident_access(
+        (select id from public.resident_access limit 1), 'revoke'
+      )$$,
+    '42501',
+    'access grant is not available',
+    'family account cannot administer its own grant'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000007';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000007","email":"admin@test.invalid"}';
+select lives_ok(
+    $$select public.update_resident_access(
+        (select id from public.resident_access
+         where user_id = 'a0000000-0000-0000-0000-000000000008'),
+        'suspend'
+      )$$,
+    'access administrator suspends an assigned resident grant'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000008';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000008","email":"invited@test.invalid"}';
+select ok(
+    not private.has_resident_capability(
+        'b0000000-0000-0000-0000-000000000001', 'view_timeline'
+    ),
+    'suspended grant immediately loses its capability'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000007';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000007","email":"admin@test.invalid"}';
+select lives_ok(
+    $$select public.update_resident_access(
+        (select id from public.resident_access
+         where user_id = 'a0000000-0000-0000-0000-000000000008'),
+        'resume'
+      )$$,
+    'access administrator resumes a suspended grant'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000008';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000008","email":"invited@test.invalid"}';
+select ok(
+    private.has_resident_capability(
+        'b0000000-0000-0000-0000-000000000001', 'view_timeline'
+    ),
+    'resumed grant restores only its original capability'
+);
+select lives_ok(
+    $$select public.deactivate_my_account()$$,
+    'account may deactivate itself through the protected function'
+);
+select ok(
+    not private.has_resident_capability(
+        'b0000000-0000-0000-0000-000000000001', 'view_timeline'
+    ),
+    'account deactivation immediately removes resident capability'
 );
 
 select * from finish();

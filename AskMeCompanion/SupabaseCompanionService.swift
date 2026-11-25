@@ -1,7 +1,9 @@
+import CryptoKit
 import Foundation
+import UIKit
 
 @MainActor
-final class SupabaseCompanionService: CompanionService, DeviceAuthenticationService {
+final class SupabaseCompanionService: CompanionService, DeviceAuthenticationService, AccessAdministrationService, PhotoConsentAdministrationService, CaregiverChangeStreamingService, NotificationEndpointService, NotificationDeliveryAttemptService, HelpRequestTransferService {
     private let configuration: SupabaseConfiguration
     private let sessionStore: AuthenticatedSessionStore
     private let snapshotCache: ResidentSnapshotCache
@@ -9,6 +11,8 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
     private var residentID: UUID?
     private var caregiverResidentID: UUID?
     private var helpRequestContext: [UUID: (question: String, idempotencyKey: UUID)] = [:]
+    private var caregiverChangeTask: Task<Void, Never>?
+    private var caregiverWebSocket: URLSessionWebSocketTask?
 
     init(
         configuration: SupabaseConfiguration,
@@ -192,6 +196,171 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
         caregiverResidentID = residentID
     }
 
+    func caregiverChanges() -> AsyncStream<CaregiverDataChange> {
+        stopCaregiverChanges()
+        return AsyncStream { continuation in
+            caregiverChangeTask = Task { [weak self] in
+                guard let self else {
+                    continuation.finish()
+                    return
+                }
+                await runCaregiverChangeStream(continuation: continuation)
+            }
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor in self?.stopCaregiverChanges() }
+            }
+        }
+    }
+
+    func stopCaregiverChanges() {
+        caregiverChangeTask?.cancel()
+        caregiverChangeTask = nil
+        caregiverWebSocket?.cancel(with: .goingAway, reason: nil)
+        caregiverWebSocket = nil
+    }
+
+    private func runCaregiverChangeStream(
+        continuation: AsyncStream<CaregiverDataChange>.Continuation
+    ) async {
+        while !Task.isCancelled {
+            do {
+                try await receiveCaregiverChanges(continuation: continuation)
+            } catch is CancellationError {
+                break
+            } catch {
+                continuation.yield(.connectionLost)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        continuation.finish()
+    }
+
+    private func receiveCaregiverChanges(
+        continuation: AsyncStream<CaregiverDataChange>.Continuation
+    ) async throws {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let session = try await validSession(forceRefresh: false)
+        guard var components = URLComponents(url: configuration.url, resolvingAgainstBaseURL: false) else {
+            throw SupabaseServiceError.invalidResponse
+        }
+        components.scheme = "wss"
+        components.path = "/realtime/v1/websocket"
+        components.queryItems = [
+            URLQueryItem(name: "apikey", value: configuration.anonKey),
+            URLQueryItem(name: "vsn", value: "1.0.0")
+        ]
+        guard let url = components.url else {
+            throw SupabaseServiceError.invalidResponse
+        }
+
+        // Realtime authenticates the socket with the public key in the URL and
+        // the signed-in access token in the channel join payload. Supplying the
+        // REST Authorization header during the websocket upgrade is rejected by
+        // the hosted Realtime gateway.
+        let socket = urlSession.webSocketTask(with: url)
+        caregiverWebSocket = socket
+        socket.resume()
+
+        let joinReference = UUID().uuidString
+        let residentFilter = "resident_id=eq.\(caregiverResidentID.uuidString.lowercased())"
+        let changes: [[String: String]] = [
+            ["event": "*", "schema": "public", "table": "events", "filter": residentFilter],
+            ["event": "*", "schema": "public", "table": "confirmations", "filter": residentFilter],
+            ["event": "*", "schema": "public", "table": "answer_decisions", "filter": residentFilter],
+            ["event": "*", "schema": "public", "table": "help_requests", "filter": residentFilter],
+            ["event": "*", "schema": "public", "table": "audit_entries", "filter": residentFilter],
+            ["event": "*", "schema": "public", "table": "resident_access", "filter": residentFilter],
+            ["event": "*", "schema": "public", "table": "access_invitations", "filter": residentFilter]
+        ]
+        try await sendRealtimeMessage(
+            socket,
+            value: [
+                "topic": "realtime:caregiver:\(caregiverResidentID.uuidString.lowercased())",
+                "event": "phx_join",
+                "payload": [
+                    "config": [
+                        "broadcast": ["self": false],
+                        "presence": ["key": ""],
+                        "postgres_changes": changes
+                    ],
+                    "access_token": session.accessToken
+                ],
+                "ref": joinReference
+            ]
+        )
+
+        let heartbeatTask = Task { [weak self, weak socket] in
+            guard let self, let socket else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(25))
+                guard !Task.isCancelled else { return }
+                try? await sendRealtimeMessage(
+                    socket,
+                    value: [
+                        "topic": "phoenix",
+                        "event": "heartbeat",
+                        "payload": [:],
+                        "ref": UUID().uuidString
+                    ]
+                )
+            }
+        }
+        defer {
+            heartbeatTask.cancel()
+            socket.cancel(with: .goingAway, reason: nil)
+            if caregiverWebSocket === socket { caregiverWebSocket = nil }
+        }
+
+        continuation.yield(.connected)
+        while !Task.isCancelled {
+            let message = try await socket.receive()
+            guard let data = realtimeData(from: message),
+                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let event = object["event"] as? String else { continue }
+            if event == "phx_error" || event == "phx_close" {
+                throw SupabaseServiceError.invalidResponse
+            }
+            guard event == "postgres_changes",
+                  let payload = object["payload"] as? [String: Any],
+                  let change = caregiverChange(from: payload) else { continue }
+            continuation.yield(change)
+        }
+    }
+
+    private func sendRealtimeMessage(
+        _ socket: URLSessionWebSocketTask,
+        value: [String: Any]
+    ) async throws {
+        let data = try JSONSerialization.data(withJSONObject: value)
+        guard let string = String(data: data, encoding: .utf8) else {
+            throw SupabaseServiceError.invalidResponse
+        }
+        try await socket.send(.string(string))
+    }
+
+    private func realtimeData(from message: URLSessionWebSocketTask.Message) -> Data? {
+        switch message {
+        case .data(let data): data
+        case .string(let string): string.data(using: .utf8)
+        @unknown default: nil
+        }
+    }
+
+    private func caregiverChange(from payload: [String: Any]) -> CaregiverDataChange? {
+        let data = payload["data"] as? [String: Any]
+        let table = data?["table"] as? String ?? payload["table"] as? String
+        return switch table {
+        case "events", "confirmations": .facts
+        case "answer_decisions", "decision_checks": .decisions
+        case "help_requests", "help_recipients", "notification_attempts", "help_fallback_queue": .requests
+        case "audit_entries": .audit
+        case "resident_access", "access_invitations", "user_profiles": .access
+        default: nil
+        }
+    }
+
     func allFacts() async throws -> [CareFact] {
         guard let caregiverResidentID else {
             throw CaregiverSelectionError.residentNotFound
@@ -204,6 +373,7 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                     value: "id,resident_id,event_type,starts_at,ends_at,timezone_identifier,resident_summary,resident_detail,location,state,valid_until,resident_visible,completed,revision,correction_of_event_id,confirmations(source_display_name,confirmed_at,revoked_at)"
                 ),
                 URLQueryItem(name: "resident_id", value: "eq.\(caregiverResidentID.uuidString.lowercased())"),
+                URLQueryItem(name: "valid_until", value: "gt.now()"),
                 URLQueryItem(name: "order", value: "starts_at.asc")
             ]
         )
@@ -258,7 +428,7 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
             guard let id = UUID(uuidString: response.id),
                   let residentID = UUID(uuidString: response.residentID),
                   let outcome = AnswerOutcome(rawValue: response.outcome),
-                  let reason = AnswerReason(rawValue: response.internalReason) else {
+                  let reason = Self.answerReason(from: response.internalReason) else {
                 throw SupabaseServiceError.invalidResponse
             }
             let matchedIDs = response.decisionChecks
@@ -276,6 +446,16 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                 residentText: response.residentText,
                 decidedAt: response.decidedAt
             )
+        }
+    }
+
+    private static func answerReason(from serverValue: String) -> AnswerReason? {
+        if let reason = AnswerReason(rawValue: serverValue) {
+            return reason
+        }
+        return switch serverValue {
+        case "noMatchingFact", "unsupportedQuestion": .missingFact
+        default: nil
         }
     }
 
@@ -399,11 +579,228 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
     }
 
     func allHelpRequests() async throws -> [HelpRequestStatus] {
-        throw SupabaseServiceError.caregiverOperationUnavailable
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let responses: [CaregiverHelpRequestResponse] = try await restGet(
+            path: "help_requests",
+            queryItems: [
+                URLQueryItem(
+                    name: "select",
+                    value: "id,resident_id,idempotency_key,question_summary,lifecycle,created_at,sent_at,acknowledged_at,closed_at,failure_reason,staff_response,updated_at,help_recipients(id,display_name,role,authorized)"
+                ),
+                URLQueryItem(name: "resident_id", value: "eq.\(caregiverResidentID.uuidString.lowercased())"),
+                URLQueryItem(name: "order", value: "updated_at.desc")
+            ]
+        )
+        return try responses.map { response in
+            guard let id = UUID(uuidString: response.id),
+                  let residentID = UUID(uuidString: response.residentID),
+                  let idempotencyKey = UUID(uuidString: response.idempotencyKey),
+                  let lifecycle = HelpRequestLifecycle(rawValue: response.lifecycle) else {
+                throw SupabaseServiceError.invalidResponse
+            }
+            let recipients = try response.recipients
+                .filter(\.authorized)
+                .map { recipient -> HelpRecipient in
+                    guard let id = UUID(uuidString: recipient.id) else {
+                        throw SupabaseServiceError.invalidResponse
+                    }
+                    return HelpRecipient(id: id, displayName: recipient.displayName, role: recipient.role)
+                }
+            return HelpRequestStatus(
+                id: id,
+                residentID: residentID,
+                questionSummary: response.questionSummary,
+                idempotencyKey: idempotencyKey,
+                lifecycle: lifecycle,
+                recipients: recipients,
+                createdAt: response.createdAt,
+                sentAt: response.sentAt,
+                acknowledgedAt: response.acknowledgedAt,
+                closedAt: response.closedAt,
+                failureReason: response.failureReason,
+                staffResponse: response.staffResponse,
+                updatedAt: response.updatedAt
+            )
+        }
+    }
+
+    func notificationDeliveryAttempts(for requestID: UUID) async throws -> [NotificationDeliveryAttempt] {
+        let responses: [NotificationDeliveryAttemptResponse] = try await restGet(
+            path: "notification_attempts",
+            queryItems: [
+                URLQueryItem(
+                    name: "select",
+                    value: "id,provider,status,attempt_number,attempted_at,delivered_at,failed_at,failure_code"
+                ),
+                URLQueryItem(name: "help_request_id", value: "eq.\(requestID.uuidString.lowercased())"),
+                URLQueryItem(name: "order", value: "attempted_at.desc")
+            ]
+        )
+        return try responses.map { response in
+            guard let id = UUID(uuidString: response.id) else {
+                throw SupabaseServiceError.invalidResponse
+            }
+            return NotificationDeliveryAttempt(
+                id: id,
+                provider: response.provider,
+                status: response.status,
+                attemptNumber: response.attemptNumber,
+                attemptedAt: response.attemptedAt,
+                deliveredAt: response.deliveredAt,
+                failedAt: response.failedAt,
+                failureCode: response.failureCode
+            )
+        }
     }
 
     func updateHelpRequest(id: UUID, lifecycle: HelpRequestLifecycle, response: String?) async throws {
-        throw SupabaseServiceError.caregiverOperationUnavailable
+        switch lifecycle {
+        case .acknowledged:
+            try await acknowledgeHelpRequest(id: id)
+        case .responding:
+            try await respondToHelpRequest(id: id, response: response ?? "A caregiver is responding.")
+        case .transferred:
+            try await transferHelpRequestToCareTeam(id: id, reason: nil)
+        case .closed:
+            try await closeHelpRequest(id: id)
+        case .created, .routing, .sent, .failed:
+            throw SupabaseServiceError.caregiverOperationUnavailable
+        }
+    }
+
+    func acknowledgeHelpRequest(id: UUID) async throws {
+        let _: Int = try await restWrite(
+            path: "rpc/acknowledge_help_request",
+            method: "POST",
+            queryItems: [],
+            body: HelpRequestID(requestID: id.uuidString.lowercased())
+        )
+    }
+
+    func respondToHelpRequest(id: UUID, response: String) async throws {
+        let _: Int = try await restWrite(
+            path: "rpc/respond_to_help_request",
+            method: "POST",
+            queryItems: [],
+            body: HelpRequestResponseBody(
+                requestID: id.uuidString.lowercased(),
+                response: response
+            )
+        )
+    }
+
+    func transferHelpRequestToCareTeam(id: UUID, reason: String?) async throws {
+        let _: Int = try await restWrite(
+            path: "rpc/transfer_help_request_to_care_team",
+            method: "POST",
+            queryItems: [],
+            body: HelpRequestTransferBody(
+                requestID: id.uuidString.lowercased(),
+                reason: reason
+            )
+        )
+    }
+
+    func eligibleHelpTransferTargets() async throws -> [HelpTransferTarget] {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let responses: [HelpTransferTargetResponse] = try await restWrite(
+            path: "rpc/eligible_help_transfer_targets",
+            method: "POST",
+            queryItems: [],
+            body: HelpTransferTargetsRequest(residentID: caregiverResidentID.uuidString.lowercased())
+        )
+        return try responses.map { response in
+            guard let id = UUID(uuidString: response.userID) else {
+                throw SupabaseServiceError.invalidResponse
+            }
+            return HelpTransferTarget(
+                id: id,
+                displayName: response.displayName,
+                role: response.role,
+                isAvailable: response.isAvailable
+            )
+        }
+    }
+
+    func transferHelpRequest(id: UUID, to targetUserID: UUID, reason: String?) async throws {
+        let _: Int = try await restWrite(
+            path: "rpc/transfer_help_request_to_caregiver",
+            method: "POST",
+            queryItems: [],
+            body: TargetedHelpRequestTransferBody(
+                requestID: id.uuidString.lowercased(),
+                targetUserID: targetUserID.uuidString.lowercased(),
+                reason: reason
+            )
+        )
+    }
+
+    func closeHelpRequest(id: UUID) async throws {
+        let _: Int = try await restWrite(
+            path: "rpc/close_help_request",
+            method: "POST",
+            queryItems: [],
+            body: HelpRequestID(requestID: id.uuidString.lowercased())
+        )
+    }
+
+    func caregiverAvailability() async throws -> Bool {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        return try await restWrite(
+            path: "rpc/get_my_caregiver_availability",
+            method: "POST",
+            queryItems: [],
+            body: CaregiverAvailabilityRequest(
+                residentID: caregiverResidentID.uuidString.lowercased()
+            )
+        )
+    }
+
+    func setCaregiverAvailability(_ isAvailable: Bool) async throws {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let _: Bool = try await restWrite(
+            path: "rpc/set_caregiver_availability",
+            method: "POST",
+            queryItems: [],
+            body: SetCaregiverAvailabilityBody(
+                residentID: caregiverResidentID.uuidString.lowercased(),
+                available: isAvailable
+            )
+        )
+    }
+
+    func registerNotificationEndpoint(
+        deviceToken: String,
+        environment: APNsEnvironment,
+        bundleID: String
+    ) async throws {
+        let _: UUID = try await restWrite(
+            path: "rpc/register_notification_endpoint",
+            method: "POST",
+            queryItems: [],
+            body: RegisterNotificationEndpointBody(
+                deviceToken: deviceToken,
+                environment: environment.rawValue,
+                bundleID: bundleID
+            )
+        )
+    }
+
+    func revokeNotificationEndpoint(deviceToken: String) async throws {
+        let _: Int = try await restWrite(
+            path: "rpc/revoke_notification_endpoint",
+            method: "POST",
+            queryItems: [],
+            body: RevokeNotificationEndpointBody(deviceToken: deviceToken)
+        )
     }
 
     func auditLog() async throws -> [AuditEntry] {
@@ -437,6 +834,161 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
 
     func restoreDemoData() async throws {
         throw SupabaseServiceError.caregiverOperationUnavailable
+    }
+
+    func acceptAccessInvitation(token: String, deviceIdentifierHash: String?) async throws {
+        let resolvedDeviceIdentifier = deviceIdentifierHash
+            ?? Self.hashedDeviceIdentifier()
+        let _: UUID = try await restWrite(
+            path: "rpc/accept_access_invitation",
+            method: "POST",
+            queryItems: [],
+            body: AcceptInvitationRequest(
+                invitationToken: token,
+                deviceIdentifierHash: resolvedDeviceIdentifier
+            )
+        )
+    }
+
+    func managedResidentAccess() async throws -> [ManagedResidentAccess] {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let responses: [ManagedAccessResponse] = try await restGet(
+            path: "resident_access",
+            queryItems: [
+                URLQueryItem(
+                    name: "select",
+                    value: "id,user_id,access_role,capabilities,accepted_at,expires_at,suspended_at,revoked_at,user_profiles!resident_access_user_id_fkey(display_name)"
+                ),
+                URLQueryItem(name: "resident_id", value: "eq.\(caregiverResidentID.uuidString.lowercased())"),
+                URLQueryItem(name: "order", value: "granted_at.asc")
+            ]
+        )
+        return try responses.map { response in
+            guard let id = UUID(uuidString: response.id),
+                  let userID = UUID(uuidString: response.userID),
+                  let relationship = AccessRelationship(rawValue: response.accessRole) else {
+                throw SupabaseServiceError.invalidResponse
+            }
+            return ManagedResidentAccess(
+                id: id,
+                userID: userID,
+                displayName: response.profile.displayName,
+                relationship: relationship,
+                capabilities: Set(response.capabilities.compactMap(ResidentCapability.init(rawValue:))),
+                acceptedAt: response.acceptedAt,
+                expiresAt: response.expiresAt,
+                suspendedAt: response.suspendedAt,
+                revokedAt: response.revokedAt
+            )
+        }
+    }
+
+    func accessInvitations() async throws -> [AccessInvitation] {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let responses: [AccessInvitationResponse] = try await restGet(
+            path: "access_invitations",
+            queryItems: [
+                URLQueryItem(
+                    name: "select",
+                    value: "id,invited_email,access_role,capabilities,created_at,expires_at,accepted_at,revoked_at"
+                ),
+                URLQueryItem(name: "resident_id", value: "eq.\(caregiverResidentID.uuidString.lowercased())"),
+                URLQueryItem(name: "order", value: "created_at.desc")
+            ]
+        )
+        return try responses.map { response in
+            guard let id = UUID(uuidString: response.id),
+                  let relationship = AccessRelationship(rawValue: response.accessRole) else {
+                throw SupabaseServiceError.invalidResponse
+            }
+            return AccessInvitation(
+                id: id,
+                invitedEmail: response.invitedEmail,
+                relationship: relationship,
+                capabilities: Set(response.capabilities.compactMap(ResidentCapability.init(rawValue:))),
+                createdAt: response.createdAt,
+                expiresAt: response.expiresAt,
+                acceptedAt: response.acceptedAt,
+                revokedAt: response.revokedAt
+            )
+        }
+    }
+
+    func createAccessInvitation(
+        email: String,
+        relationship: AccessRelationship,
+        capabilities: Set<ResidentCapability>
+    ) async throws -> CreatedAccessInvitation {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let token: String = try await restWrite(
+            path: "rpc/create_access_invitation",
+            method: "POST",
+            queryItems: [],
+            body: CreateInvitationRequest(
+                residentID: caregiverResidentID.uuidString.lowercased(),
+                email: email,
+                role: relationship.rawValue,
+                capabilities: capabilities.map(\.rawValue).sorted(),
+                lifetimeHours: 72
+            )
+        )
+        return CreatedAccessInvitation(
+            token: token,
+            email: email,
+            relationship: relationship,
+            expiresAt: Date().addingTimeInterval(72 * 3_600)
+        )
+    }
+
+    func updateResidentAccess(id: UUID, action: ResidentAccessAction) async throws {
+        let _: EmptyRPCResponse? = try await restWrite(
+            path: "rpc/update_resident_access",
+            method: "POST",
+            queryItems: [],
+            body: UpdateAccessRequest(grantID: id.uuidString.lowercased(), action: action.rawValue)
+        )
+    }
+
+    func revokeAccessInvitation(id: UUID) async throws {
+        let _: EmptyRPCResponse? = try await restWrite(
+            path: "rpc/revoke_access_invitation",
+            method: "POST",
+            queryItems: [],
+            body: RevokeInvitationRequest(invitationID: id.uuidString.lowercased())
+        )
+    }
+
+    func photoConsentEnabled() async throws -> Bool {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        return try await restWrite(
+            path: "rpc/get_photo_consent_status",
+            method: "POST",
+            queryItems: [],
+            body: PhotoConsentStatusRequest(residentID: caregiverResidentID.uuidString.lowercased())
+        )
+    }
+
+    func setPhotoConsentEnabled(_ enabled: Bool) async throws -> Bool {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        return try await restWrite(
+            path: "rpc/set_photo_consent",
+            method: "POST",
+            queryItems: [],
+            body: SetPhotoConsentRequest(
+                residentID: caregiverResidentID.uuidString.lowercased(),
+                granted: enabled
+            )
+        )
     }
 
     func uploadEventPhoto(eventID: UUID, data: Data, mimeType: String) async throws {
@@ -642,6 +1194,63 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
         )
     }
 
+    func register(
+        email: String,
+        password: String,
+        displayName: String
+    ) async throws -> AccountRegistrationOutcome {
+        let endpoint = configuration.url.appendingPathComponent("auth/v1/signup")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue(configuration.anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encoder.encode(
+            RegistrationRequest(
+                email: email,
+                password: password,
+                data: RegistrationMetadata(displayName: displayName)
+            )
+        )
+
+        let (data, response) = try await urlSession.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw SupabaseServiceError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw SupabaseServiceError.server(
+                status: httpResponse.statusCode,
+                message: "The account could not be created."
+            )
+        }
+        let result = try Self.decoder.decode(RegistrationResponse.self, from: data)
+        if let accessToken = result.accessToken,
+           !accessToken.isEmpty,
+           let refreshToken = result.refreshToken,
+           !refreshToken.isEmpty,
+           let expiresIn = result.expiresIn,
+           expiresIn > 0 {
+            try sessionStore.save(
+                AuthenticatedSession(
+                    accessToken: accessToken,
+                    refreshToken: refreshToken,
+                    expiresAt: Date().addingTimeInterval(TimeInterval(expiresIn))
+                )
+            )
+            return .authenticated
+        }
+        return .emailConfirmationRequired
+    }
+
+    private static func hashedDeviceIdentifier() -> String? {
+        guard let identifier = UIDevice.current.identifierForVendor?.uuidString.lowercased() else {
+            return nil
+        }
+        return SHA256.hash(data: Data(identifier.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
     func requestPasswordReset(email: String) async throws {
         let endpoint = configuration.url.appendingPathComponent("auth/v1/recover")
         var request = URLRequest(url: endpoint)
@@ -661,6 +1270,59 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                 message: "The password recovery request could not be completed."
             )
         }
+    }
+
+    func completePasswordRecovery(
+        email: String,
+        token: String,
+        newPassword: String
+    ) async throws {
+        let verifyEndpoint = configuration.url.appendingPathComponent("auth/v1/verify")
+        var verifyRequest = URLRequest(url: verifyEndpoint)
+        verifyRequest.httpMethod = "POST"
+        verifyRequest.timeoutInterval = 20
+        verifyRequest.setValue(configuration.anonKey, forHTTPHeaderField: "apikey")
+        verifyRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        verifyRequest.httpBody = try Self.encoder.encode(
+            RecoveryVerificationRequest(email: email, token: token, type: "recovery")
+        )
+        let (verificationData, verificationResponse) = try await urlSession.data(for: verifyRequest)
+        guard let verificationHTTP = verificationResponse as? HTTPURLResponse,
+              (200..<300).contains(verificationHTTP.statusCode),
+              let tokenResponse = try? Self.decoder.decode(TokenResponse.self, from: verificationData) else {
+            throw SupabaseServiceError.authenticationFailed
+        }
+
+        let updateEndpoint = configuration.url.appendingPathComponent("auth/v1/user")
+        var updateRequest = URLRequest(url: updateEndpoint)
+        updateRequest.httpMethod = "PUT"
+        updateRequest.timeoutInterval = 20
+        updateRequest.setValue(configuration.anonKey, forHTTPHeaderField: "apikey")
+        updateRequest.setValue("Bearer \(tokenResponse.accessToken)", forHTTPHeaderField: "Authorization")
+        updateRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        updateRequest.httpBody = try Self.encoder.encode(PasswordUpdateRequest(password: newPassword))
+        let (_, updateResponse) = try await urlSession.data(for: updateRequest)
+        guard let updateHTTP = updateResponse as? HTTPURLResponse,
+              (200..<300).contains(updateHTTP.statusCode) else {
+            throw SupabaseServiceError.authenticationFailed
+        }
+        try sessionStore.save(
+            AuthenticatedSession(
+                accessToken: tokenResponse.accessToken,
+                refreshToken: tokenResponse.refreshToken,
+                expiresAt: Date().addingTimeInterval(TimeInterval(tokenResponse.expiresIn))
+            )
+        )
+    }
+
+    func deactivateAccount() async throws {
+        let _: EmptyRPCResponse? = try await restWrite(
+            path: "rpc/deactivate_my_account",
+            method: "POST",
+            queryItems: [],
+            body: EmptyRequest()
+        )
+        try signOut()
     }
 
     func signOut() throws {
@@ -758,7 +1420,7 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
             acknowledgedAt: response.acknowledgedAt,
             closedAt: nil,
             failureReason: response.failureMessage,
-            staffResponse: nil,
+            staffResponse: response.staffResponse,
             updatedAt: updatedAt
         )
     }
@@ -834,6 +1496,106 @@ private struct PasswordGrant: Encodable {
 private struct PasswordRecoveryRequest: Encodable {
     let email: String
 }
+
+private struct RegistrationMetadata: Encodable {
+    let displayName: String
+
+    enum CodingKeys: String, CodingKey {
+        case displayName = "display_name"
+    }
+}
+
+private struct RegistrationRequest: Encodable {
+    let email: String
+    let password: String
+    let data: RegistrationMetadata
+}
+
+private struct RegistrationResponse: Decodable {
+    let accessToken: String?
+    let refreshToken: String?
+    let expiresIn: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case refreshToken = "refresh_token"
+        case expiresIn = "expires_in"
+    }
+}
+
+private struct RecoveryVerificationRequest: Encodable {
+    let email: String
+    let token: String
+    let type: String
+}
+
+private struct PasswordUpdateRequest: Encodable {
+    let password: String
+}
+
+private struct AcceptInvitationRequest: Encodable {
+    let invitationToken: String
+    let deviceIdentifierHash: String?
+
+    enum CodingKeys: String, CodingKey {
+        case invitationToken = "invitation_token"
+        case deviceIdentifierHash = "target_device_identifier_hash"
+    }
+}
+
+private struct CreateInvitationRequest: Encodable {
+    let residentID: String
+    let email: String
+    let role: String
+    let capabilities: [String]
+    let lifetimeHours: Int
+
+    enum CodingKeys: String, CodingKey {
+        case residentID = "target_resident_id"
+        case email = "target_email"
+        case role = "target_role"
+        case capabilities = "target_capabilities"
+        case lifetimeHours = "lifetime_hours"
+    }
+}
+
+private struct UpdateAccessRequest: Encodable {
+    let grantID: String
+    let action: String
+
+    enum CodingKeys: String, CodingKey {
+        case grantID = "target_grant_id"
+        case action = "target_action"
+    }
+}
+
+private struct RevokeInvitationRequest: Encodable {
+    let invitationID: String
+
+    enum CodingKeys: String, CodingKey {
+        case invitationID = "target_invitation_id"
+    }
+}
+
+private struct PhotoConsentStatusRequest: Encodable {
+    let residentID: String
+
+    enum CodingKeys: String, CodingKey {
+        case residentID = "target_resident_id"
+    }
+}
+
+private struct SetPhotoConsentRequest: Encodable {
+    let residentID: String
+    let granted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case residentID = "target_resident_id"
+        case granted
+    }
+}
+
+private struct EmptyRPCResponse: Decodable {}
 
 private struct RefreshGrant: Encodable {
     let refreshToken: String
@@ -1072,6 +1834,52 @@ private struct AccessResidentResponse: Decodable {
     }
 }
 
+private struct ManagedAccessResponse: Decodable {
+    let id: String
+    let userID: String
+    let accessRole: String
+    let capabilities: [String]
+    let acceptedAt: Date?
+    let expiresAt: Date?
+    let suspendedAt: Date?
+    let revokedAt: Date?
+    let profile: ProfileResponse
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userID = "user_id"
+        case accessRole = "access_role"
+        case capabilities
+        case acceptedAt = "accepted_at"
+        case expiresAt = "expires_at"
+        case suspendedAt = "suspended_at"
+        case revokedAt = "revoked_at"
+        case profile = "user_profiles"
+    }
+}
+
+private struct AccessInvitationResponse: Decodable {
+    let id: String
+    let invitedEmail: String
+    let accessRole: String
+    let capabilities: [String]
+    let createdAt: Date
+    let expiresAt: Date
+    let acceptedAt: Date?
+    let revokedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case invitedEmail = "invited_email"
+        case accessRole = "access_role"
+        case capabilities
+        case createdAt = "created_at"
+        case expiresAt = "expires_at"
+        case acceptedAt = "accepted_at"
+        case revokedAt = "revoked_at"
+    }
+}
+
 private struct SnapshotResponse: Decodable {
     let residentID: String
     let displayName: String
@@ -1113,7 +1921,176 @@ private struct HelpResponse: Decodable {
     let createdAt: Date
     let sentAt: Date?
     let acknowledgedAt: Date?
+    let staffResponse: String?
     let failureMessage: String?
+}
+
+private struct HelpRequestID: Encodable {
+    let requestID: String
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+    }
+}
+
+private struct HelpRequestResponseBody: Encodable {
+    let requestID: String
+    let response: String
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case response
+    }
+}
+
+private struct HelpRequestTransferBody: Encodable {
+    let requestID: String
+    let reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case reason
+    }
+}
+
+private struct TargetedHelpRequestTransferBody: Encodable {
+    let requestID: String
+    let targetUserID: String
+    let reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case targetUserID = "target_user_id"
+        case reason
+    }
+}
+
+private struct HelpTransferTargetsRequest: Encodable {
+    let residentID: String
+
+    enum CodingKeys: String, CodingKey {
+        case residentID = "target_resident_id"
+    }
+}
+
+private struct HelpTransferTargetResponse: Decodable {
+    let userID: String
+    let displayName: String
+    let role: String
+    let isAvailable: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case displayName = "display_name"
+        case role
+        case isAvailable = "is_available"
+    }
+}
+
+private struct SetCaregiverAvailabilityBody: Encodable {
+    let residentID: String
+    let available: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case residentID = "target_resident_id"
+        case available
+    }
+}
+
+private struct CaregiverAvailabilityRequest: Encodable {
+    let residentID: String
+
+    enum CodingKeys: String, CodingKey {
+        case residentID = "target_resident_id"
+    }
+}
+
+private struct RegisterNotificationEndpointBody: Encodable {
+    let deviceToken: String
+    let environment: String
+    let bundleID: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceToken = "endpoint_device_token"
+        case environment = "apns_environment"
+        case bundleID = "target_bundle_id"
+    }
+}
+
+private struct RevokeNotificationEndpointBody: Encodable {
+    let deviceToken: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceToken = "endpoint_device_token"
+    }
+}
+
+private struct CaregiverHelpRecipientResponse: Decodable {
+    let id: String
+    let displayName: String
+    let role: String
+    let authorized: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case displayName = "display_name"
+        case role
+        case authorized
+    }
+}
+
+private struct CaregiverHelpRequestResponse: Decodable {
+    let id: String
+    let residentID: String
+    let idempotencyKey: String
+    let questionSummary: String
+    let lifecycle: String
+    let createdAt: Date
+    let sentAt: Date?
+    let acknowledgedAt: Date?
+    let closedAt: Date?
+    let failureReason: String?
+    let staffResponse: String?
+    let updatedAt: Date
+    let recipients: [CaregiverHelpRecipientResponse]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case residentID = "resident_id"
+        case idempotencyKey = "idempotency_key"
+        case questionSummary = "question_summary"
+        case lifecycle
+        case createdAt = "created_at"
+        case sentAt = "sent_at"
+        case acknowledgedAt = "acknowledged_at"
+        case closedAt = "closed_at"
+        case failureReason = "failure_reason"
+        case staffResponse = "staff_response"
+        case updatedAt = "updated_at"
+        case recipients = "help_recipients"
+    }
+}
+
+private struct NotificationDeliveryAttemptResponse: Decodable {
+    let id: String
+    let provider: String
+    let status: String
+    let attemptNumber: Int
+    let attemptedAt: Date
+    let deliveredAt: Date?
+    let failedAt: Date?
+    let failureCode: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case provider
+        case status
+        case attemptNumber = "attempt_number"
+        case attemptedAt = "attempted_at"
+        case deliveredAt = "delivered_at"
+        case failedAt = "failed_at"
+        case failureCode = "failure_code"
+    }
 }
 
 private struct ServerErrorResponse: Decodable {

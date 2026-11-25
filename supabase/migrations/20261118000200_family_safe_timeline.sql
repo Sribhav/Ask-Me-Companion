@@ -48,6 +48,7 @@ using (
 
 drop policy if exists "human timeline capability reads event history" on public.event_revisions;
 drop policy if exists "timeline capability reads event history" on public.event_revisions;
+drop policy if exists "human event managers read event history" on public.event_revisions;
 create policy "human event managers read event history"
 on public.event_revisions for select to authenticated
 using (

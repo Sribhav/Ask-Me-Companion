@@ -41,6 +41,7 @@ export type HelpRequestResponse = {
   createdAt: string
   sentAt: string | null
   acknowledgedAt: string | null
+  staffResponse: string | null
   failureMessage: string | null
 }
 

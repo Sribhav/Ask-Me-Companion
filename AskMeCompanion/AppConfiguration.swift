@@ -27,8 +27,6 @@ struct SupabaseConfiguration: Equatable {
 }
 
 struct AppConfiguration: Equatable {
-    private static let savedServiceEnvironmentKey = "AskMeCompanion.serviceEnvironment"
-
     let serviceEnvironment: ServiceEnvironment
     let supabase: SupabaseConfiguration?
     let voice: VoiceConfiguration
@@ -48,15 +46,9 @@ struct AppConfiguration: Equatable {
 
     static func environmentForLaunch(
         environment: [String: String],
-        defaults: UserDefaults
+        defaults _: UserDefaults
     ) -> [String: String] {
-        var resolved = environment
-        if let explicitEnvironment = environment["ASKME_SERVICE_ENVIRONMENT"] {
-            defaults.set(explicitEnvironment.lowercased(), forKey: savedServiceEnvironmentKey)
-        } else if let savedEnvironment = defaults.string(forKey: savedServiceEnvironmentKey) {
-            resolved["ASKME_SERVICE_ENVIRONMENT"] = savedEnvironment
-        }
-        return resolved
+        environment
     }
 
     static func load(
@@ -89,8 +81,13 @@ struct AppConfiguration: Equatable {
             throw AppConfigurationError.missingSupabaseAnonKey
         }
 
+        #if DEBUG
         let deviceEmail = environment["ASKME_DEVICE_EMAIL"]
         let devicePassword = environment["ASKME_DEVICE_PASSWORD"]
+        #else
+        let deviceEmail: String? = nil
+        let devicePassword: String? = nil
+        #endif
 
         return AppConfiguration(
             serviceEnvironment: serviceEnvironment,

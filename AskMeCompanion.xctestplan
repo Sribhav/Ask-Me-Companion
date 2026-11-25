@@ -11,14 +11,7 @@
   "defaultOptions" : {
     "codeCoverage" : false,
     "environmentVariableEntries" : [
-      {
-        "key" : "ASKME_DEVICE_EMAIL",
-        "value" : "maggie-device-dev@example.com"
-      },
-      {
-        "key" : "ASKME_DEVICE_PASSWORD",
-        "value" : "Fictional-Maggie-Development-2026!"
-      }
+
     ],
     "performanceAntipatternCheckerEnabled" : true,
     "targetForVariableExpansion" : {

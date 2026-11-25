@@ -23,7 +23,7 @@ export default {
       )
       const { data: record, error } = await context.supabaseAdmin
         .from("help_requests")
-        .select("id, lifecycle, created_at, sent_at, acknowledged_at, failure_reason")
+        .select("id, lifecycle, created_at, sent_at, acknowledged_at, staff_response, failure_reason")
         .eq("id", body.requestID)
         .eq("resident_id", residentID)
         .maybeSingle()
@@ -43,7 +43,7 @@ export default {
 
         const { data: refreshed, error: refreshError } = await context.supabaseAdmin
           .from("help_requests")
-          .select("id, lifecycle, created_at, sent_at, acknowledged_at, failure_reason")
+          .select("id, lifecycle, created_at, sent_at, acknowledged_at, staff_response, failure_reason")
           .eq("id", record.id)
           .single()
         if (refreshError) throw refreshError
@@ -56,6 +56,7 @@ export default {
         createdAt: record.created_at,
         sentAt: record.sent_at,
         acknowledgedAt: record.acknowledged_at,
+        staffResponse: record.staff_response,
         failureMessage: record.failure_reason ? "The request could not be delivered yet." : null,
       }
       return jsonResponse(response)

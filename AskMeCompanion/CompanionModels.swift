@@ -237,6 +237,24 @@ struct HelpRequestStatus: Identifiable, Codable, Equatable {
     var updatedAt: Date
 }
 
+struct NotificationDeliveryAttempt: Identifiable, Codable, Equatable {
+    let id: UUID
+    let provider: String
+    let status: String
+    let attemptNumber: Int
+    let attemptedAt: Date
+    let deliveredAt: Date?
+    let failedAt: Date?
+    let failureCode: String?
+}
+
+struct HelpTransferTarget: Identifiable, Codable, Equatable {
+    let id: UUID
+    let displayName: String
+    let role: String
+    let isAvailable: Bool
+}
+
 struct HelpRequestReceipt: Codable, Equatable {
     let requestID: UUID
     let lifecycle: HelpRequestLifecycle
@@ -319,6 +337,49 @@ struct ResidentAccessGrant: Identifiable, Codable, Equatable {
 struct CaregiverAccessContext: Codable, Equatable {
     let profileDisplayName: String
     let grants: [ResidentAccessGrant]
+}
+
+enum AccountRegistrationOutcome: Equatable {
+    case authenticated
+    case emailConfirmationRequired
+}
+
+enum ResidentAccessAction: String, CaseIterable, Identifiable {
+    case suspend
+    case resume
+    case revoke
+
+    var id: Self { self }
+}
+
+struct ManagedResidentAccess: Identifiable, Equatable {
+    let id: UUID
+    let userID: UUID
+    let displayName: String
+    let relationship: AccessRelationship
+    let capabilities: Set<ResidentCapability>
+    let acceptedAt: Date?
+    let expiresAt: Date?
+    let suspendedAt: Date?
+    let revokedAt: Date?
+}
+
+struct AccessInvitation: Identifiable, Equatable {
+    let id: UUID
+    let invitedEmail: String
+    let relationship: AccessRelationship
+    let capabilities: Set<ResidentCapability>
+    let createdAt: Date
+    let expiresAt: Date
+    let acceptedAt: Date?
+    let revokedAt: Date?
+}
+
+struct CreatedAccessInvitation: Equatable {
+    let token: String
+    let email: String
+    let relationship: AccessRelationship
+    let expiresAt: Date
 }
 
 enum CaregiverSelectionError: Error, Equatable {

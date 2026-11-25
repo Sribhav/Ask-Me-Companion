@@ -72,6 +72,7 @@ export default {
         resident.location_summary,
         now,
         resident.timezone_identifier,
+        question,
       )
       const decisionID = await persistDecision(
         context.supabaseAdmin,
@@ -120,6 +121,7 @@ function residentPresentation(
   locationSummary: string,
   now: Date,
   timezoneIdentifier: string,
+  question: string,
 ): { message: string; detail: string | null; location: string | null } {
   if (decision.reason === "exactMatch") {
     if (decision.intent === "location") {
@@ -129,6 +131,28 @@ function residentPresentation(
       return { message: "Here’s today so far.", detail: null, location: null }
     }
     const event = decision.selectedEvent!
+    if (decision.intent === "breakfast" || decision.intent === "lunch" || decision.intent === "dinner") {
+      const asksWhen = /\b(when|what\s+time)\b/i.test(question)
+      const asksForDetails = !asksWhen && /\b(what|menu|food|eat|serving|having)\b/i.test(question)
+      if (asksForDetails) {
+        const hasSpecificMealDetail = event.resident_detail !== null
+          && !/part of your regular/i.test(event.resident_detail)
+        return {
+          message: hasSpecificMealDetail
+            ? event.resident_detail!
+            : `I have the ${decision.intent} time, but no confirmed menu.`,
+          detail: `${event.resident_summary}${event.location ? ` Location: ${event.location}.` : ""}`,
+          location: event.location,
+        }
+      }
+      if (asksWhen || decision.intent !== "dinner") {
+        return {
+          message: event.resident_summary,
+          detail: event.location ? `It is planned in the ${event.location.toLocaleLowerCase("en-US")}.` : null,
+          location: event.location,
+        }
+      }
+    }
     if (decision.intent === "dinner") {
       if (!event.completed && new Date(event.starts_at) > now) {
         return {

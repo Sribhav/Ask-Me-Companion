@@ -228,6 +228,8 @@ Tests must cover:
 
 ## Milestone 4.5: Establish User Accounts, Identity, and Access
 
+**Status: Complete as of November 19, 2026.** Supabase Auth registration, sign-in, session refresh, password recovery, invitation acceptance, resident-device provisioning, resident-scoped access administration, and self-service account deactivation are implemented. Invitation secrets are stored only as hashes and shown once for manual secure sharing. Creating an account grants no resident access. Administrators can issue role-constrained invitations and suspend, resume, or revoke grants, with each lifecycle change audited. The linked development database passes 74 allow-and-deny policy assertions.
+
 This milestone must be completed before the caregiver workflow in Milestone 5. Authentication alone is not authorization: resident, caregiver, and family access must be derived from explicit resident relationships and active grants rather than a client-selected or global role.
 
 ### Account and invitation flows
@@ -258,7 +260,7 @@ This milestone must be completed before the caregiver workflow in Milestone 5. A
 
 ## Milestone 5: Complete the Caregiver and Family Workflow
 
-**Status: Complete as of November 18, 2026.** The caregiver and family flows use active resident-scoped grants and capabilities, preserve draft and correction history, enforce confirmation and optimistic concurrency, expose completed-event state, and keep family views resident-safe. Authorized event-photo upload is protected by active photo consent, a private size-limited bucket, server-side capability checks, expiring media authorization, and audit history. The verification suite covers the resident, caregiver, family, administrator, revoked, expired, and unrelated access boundaries.
+**Status: Complete and deployed to the linked development project as of November 19, 2026.** The caregiver and family flows use active resident-scoped grants and capabilities, preserve draft and correction history, enforce confirmation and optimistic concurrency, expose completed-event state, and keep family views resident-safe. Authorized event-photo upload is protected by active photo consent, a private size-limited bucket, server-side capability checks, expiring media authorization, and audit history. The verification suite covers the resident, caregiver, family, administrator, revoked, expired, and unrelated access boundaries.
 
 ### Event management
 
