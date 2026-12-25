@@ -11,7 +11,6 @@ The app is designed around a safety boundary: resident-facing factual answers co
 - Remote development, staging, and production modes use Supabase Auth, Edge Functions, PostgREST, Realtime, Storage, and row-level security.
 - Apple on-device speech recognition and synthesis are the default audio path.
 - Milestone 8 conversation routing is scaffolded through the `continue-resident-conversation` Edge Function and the app's `Milestone8Conversation.swift` coordinator.
-- Pilot-readiness and production gates from Milestone 7 remain tracked in [`milestones-4.5-6-7-remaining-plan.md`](milestones-4.5-6-7-remaining-plan.md).
 
 ## Architecture
 
@@ -52,8 +51,6 @@ The default conversation model is `gpt-6-luna`, configured server-side to keep t
 | `supabase/migrations/` | Ordered PostgreSQL schema, RLS, RPC, audit, and lifecycle migrations |
 | `supabase/README.md` | Supabase setup, account provisioning, secrets, database tests, and deployment notes |
 | `ARCHITECTURE.md` | Detailed API, authorization, data model, and runtime architecture reference |
-| `milestones-4.5-6-7-remaining-plan.md` | Remaining production, pilot, and milestone gates |
-| `milestone-7-in-app-question-suite-plan.md` | In-app question-suite and verification plan |
 | `scripts/` | Development account provisioning and release credential-hygiene checks |
 
 ## Requirements
@@ -118,7 +115,7 @@ The model receives only the conversation turn and constrained routing instructio
 
 ## Testing
 
-Use Xcode's Test action with the `AskMeCompanion.xctestplan` test plan for Swift and UI tests. Supabase database and function tests are documented in [`supabase/README.md`](supabase/README.md), including:
+Use Xcode's Test action with the `AskMeCompanion.xctestplan` test configuration for Swift and UI tests. Supabase database and function tests are documented in [`supabase/README.md`](supabase/README.md), including:
 
 ```sh
 supabase test db --local
