@@ -60,9 +60,21 @@ struct MyApp: App {
 
     init() {
         do {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["ASKME_UI_TESTING_RESET_SESSION"] == "1" {
+                try AuthenticatedSessionStore().clear()
+            }
+            #endif
             let configuration = try AppConfiguration.loadForCurrentProcess()
-            let service = try AppDependencyFactory.makeService(configuration: configuration)
-            let appModel = AppModel(service: service)
+            let isRunningUITests = ProcessInfo.processInfo.environment["ASKME_UI_TESTING"] == "1"
+            let service = try AppDependencyFactory.makeService(
+                configuration: configuration,
+                useInMemoryLocalStore: isRunningUITests
+            )
+            let appModel = AppModel(
+                service: service,
+                notificationDeliveryMode: configuration.notificationDeliveryMode
+            )
             _model = State(initialValue: appModel)
             CaregiverNotificationRegistration.shared.onDeviceToken = { [weak appModel] token in
                 appModel?.registerCaregiverDeviceToken(token)

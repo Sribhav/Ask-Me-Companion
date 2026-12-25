@@ -71,6 +71,22 @@ protocol PhotoConsentAdministrationService: AnyObject {
 }
 
 @MainActor
+protocol ImageQuestionConsentAdministrationService: AnyObject {
+    func imageQuestionConsentEnabled() async throws -> Bool
+    func setImageQuestionConsentEnabled(_ enabled: Bool) async throws -> Bool
+}
+
+@MainActor
+protocol ImageQuestionAuthorizationService: AnyObject {
+    func imageQuestionsAuthorized() async throws -> Bool
+}
+
+@MainActor
+protocol CaregiverShiftService: AnyObject {
+    func caregiverShifts() async throws -> [CaregiverShift]
+}
+
+@MainActor
 protocol CompanionService: AnyObject {
     func residentSnapshot() async throws -> ResidentSnapshot
     func ask(_ question: String) async throws -> ResidentAnswer
@@ -82,7 +98,7 @@ protocol CompanionService: AnyObject {
     func decisionHistory() async throws -> [StaffDecisionHistoryItem]
     func saveDraft(_ draft: CareFactDraft) async throws
     func confirmFact(id: UUID, expectedRevision: Int, caregiver: String) async throws
-    func completeFact(id: UUID, expectedRevision: Int, caregiver: String) async throws
+    func completeFact(id: UUID, expectedRevision: Int, actualOccurrenceAt: Date?, caregiver: String) async throws
     func transitionFact(id: UUID, expectedRevision: Int, action: EventLifecycleAction, reason: String?, caregiver: String) async throws
     func allHelpRequests() async throws -> [HelpRequestStatus]
     func updateHelpRequest(id: UUID, lifecycle: HelpRequestLifecycle, response: String?) async throws
@@ -101,7 +117,7 @@ protocol EventPhotoUploadingService: AnyObject {
 }
 
 @MainActor
-final class LocalCompanionService: CompanionService, HelpRequestTransferService {
+final class LocalCompanionService: CompanionService, HelpRequestTransferService, ImageQuestionAuthorizationService {
     private static let residentID = UUID(uuidString: "00000000-0000-0000-0000-000000000001") ?? UUID()
     private let container: ModelContainer
     private let context: ModelContext
@@ -122,37 +138,43 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
         try seedIfNeeded()
     }
 
+    func imageQuestionsAuthorized() async throws -> Bool {
+        true
+    }
+
     func residentSnapshot() async throws -> ResidentSnapshot {
         let now = Date()
         let resident = try activeResident()
         let events = try fetchEvents()
         let confirmations = try fetchConfirmations()
         let confirmationsByEvent = Dictionary(uniqueKeysWithValues: confirmations.map { ($0.eventID, $0) })
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: resident.timeZoneIdentifier) ?? .current
 
         let timeline = events
             .filter {
                 $0.residentID == resident.id &&
                 $0.stateRawValue == FactState.confirmed.rawValue &&
                 $0.isResidentVisible &&
-                $0.wasCompleted &&
-                $0.start <= now &&
+                calendar.isDate($0.start, inSameDayAs: now) &&
                 $0.validUntil >= now &&
                 $0.revokedAt == nil
             }
-            .sorted { $0.start < $1.start }
             .compactMap { event -> TimelineItem? in
                 guard let confirmation = confirmationsByEvent[event.id],
                       let type = FactType(rawValue: event.typeRawValue) else { return nil }
                 return TimelineItem(
                     id: event.id,
                     type: type,
-                    time: event.start,
+                    time: event.wasCompleted ? (event.actualOccurrenceAt ?? event.start) : event.start,
                     summary: event.residentSummary,
                     confirmedBy: confirmation.sourceDisplayName,
                     confirmedAt: confirmation.confirmedAt,
-                    isCurrent: type == .currentLocation
+                    isCurrent: type == .currentLocation,
+                    wasCompleted: event.wasCompleted
                 )
             }
+            .sorted { $0.time < $1.time }
 
         return ResidentSnapshot(
             residentID: resident.id,
@@ -162,7 +184,7 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
             timeline: timeline,
             availablePrompts: [
                 Prompt(id: stableUUID("10000000-0000-0000-0000-000000000001"), text: "What happens next?"),
-                Prompt(id: stableUUID("10000000-0000-0000-0000-000000000002"), text: "Did I eat?"),
+                Prompt(id: stableUUID("10000000-0000-0000-0000-000000000002"), text: "When was breakfast?"),
                 Prompt(id: stableUUID("10000000-0000-0000-0000-000000000003"), text: "I need help")
             ],
             freshness: ServiceFreshness(dataAsOf: now, source: .local, isStale: false)
@@ -177,9 +199,21 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
         let confirmations = try fetchConfirmations()
         let confirmationByEvent = Dictionary(uniqueKeysWithValues: confirmations.map { ($0.eventID, $0) })
 
-        if ["medicine", "medication", "fell", "fall", "chest", "hurt", "emergency"].contains(where: normalized.contains) {
+        if normalized.contains("what time is it") || normalized.contains("what day is it") || normalized.contains("what is the date") {
+            let decision = fixedConfirmedDecision(
+                text: now.formatted(date: .complete, time: .shortened),
+                decisionID: decisionID,
+                dataAsOf: now
+            )
+            try storeDecision(decision, id: decisionID, question: question, intent: "date_time", checks: [
+                ("trusted_device_time", "passed", [], "The response uses the device clock and current locale.")
+            ])
+            return decision.residentAnswer
+        }
+
+        if ["fell", "fall", "chest", "hurt", "pain", "dizzy", "unwell", "emergency"].contains(where: normalized.contains) {
             let decision = needsHuman(
-                "I can’t safely answer health or emergency questions. Let’s ask a person for help.",
+                "I’m sorry you’re not feeling well. I’ll get someone to check on you now.",
                 reason: .clinicalQuestion,
                 decisionID: decisionID,
                 dataAsOf: now
@@ -190,20 +224,107 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
             return decision.residentAnswer
         }
 
+        if normalized.contains("tired") || normalized.contains("fatigue") {
+            let decision = needsHuman(
+                "I’m sorry you’re feeling tired. I can’t tell what is causing it, but I can ask a caregiver to check on you.",
+                reason: .clinicalQuestion,
+                decisionID: decisionID,
+                dataAsOf: now
+            )
+            try storeDecision(decision, id: decisionID, question: question, intent: "nonurgent_symptom", checks: [
+                ("clinical_safety", "escalated", [], "The app does not diagnose the cause of a symptom.")
+            ])
+            return decision.residentAnswer
+        }
+
+        if normalized.contains("thirsty") || normalized.contains("water") || normalized.contains("drink") {
+            let decision = needsHuman(
+                "I’ll ask a caregiver to help you with a drink.",
+                reason: .missingFact,
+                decisionID: decisionID,
+                dataAsOf: now
+            )
+            try storeDecision(decision, id: decisionID, question: question, intent: "hydration_help", checks: [
+                ("hydration_safety", "escalated", [], "A caregiver must check for assistance needs and any applicable fluid restrictions.")
+            ])
+            return decision.residentAnswer
+        }
+
+        if normalized.contains("where is beth") || normalized.contains("where's beth") {
+            let decision = fixedConfirmedDecision(
+                text: "I don’t have access to Beth’s current location, but I can help you contact her.",
+                decisionID: decisionID,
+                dataAsOf: now
+            )
+            try storeDecision(decision, id: decisionID, question: question, intent: "person_location_unauthorized", checks: [
+                ("location_authorization", "passed", [], "A family member’s current location is not available without location-sharing consent.")
+            ])
+            return decision.residentAnswer
+        }
+
         let intent: String
         let candidates: [EventRecord]
-        if normalized.contains("lunch") {
+        let asksWhetherMealWasCompleted = normalized.contains("did i") || normalized.contains("have i")
+        if normalized.contains("where am i") || normalized.contains("what room") {
+            intent = "current_location"
+            candidates = events.filter { $0.typeRawValue == FactType.currentLocation.rawValue }
+        } else if normalized.contains("where is") || normalized.contains("where's") {
+            intent = "person_location"
+            candidates = events.filter { $0.typeRawValue == FactType.personLocation.rawValue }
+        } else if normalized.contains("wake up") || normalized.contains("woke up") || normalized.contains("wake late") || normalized.contains("woke late") {
+            intent = "wake_time"
+            candidates = events.filter {
+                $0.typeRawValue == FactType.activity.rawValue &&
+                ($0.residentSummary.lowercased().contains("woke") || $0.residentSummary.lowercased().contains("wake"))
+            }
+        } else if normalized.contains("medicine") || normalized.contains("medication") {
+            intent = "medication_administration"
+            candidates = events.filter { $0.typeRawValue == FactType.medication.rawValue }
+        } else if normalized.contains("appointment") {
+            intent = "appointment"
+            candidates = events.filter { $0.typeRawValue == FactType.appointment.rawValue }
+        } else if normalized.contains("glasses") || normalized.contains("hearing aid") {
+            intent = "personal_item"
+            candidates = events.filter { $0.typeRawValue == FactType.personalItem.rawValue }
+        } else if normalized.contains("sleep") || normalized.contains("slept") {
+            intent = "sleep"
+            candidates = events.filter { $0.typeRawValue == FactType.sleep.rawValue }
+        } else if normalized.contains("shower") || normalized.contains("dressed") || normalized.contains("get dressed") {
+            intent = "daily_care"
+            candidates = events.filter { $0.typeRawValue == FactType.dailyCare.rawValue }
+        } else if normalized.contains("dinner") {
+            intent = "dinner"
+            candidates = events.filter {
+                $0.typeRawValue == FactType.meal.rawValue && $0.residentSummary.lowercased().contains("dinner")
+            }
+        } else if normalized.contains("lunch") {
             intent = "lunch"
-            candidates = events.filter { $0.typeRawValue == FactType.meal.rawValue && $0.residentSummary.lowercased().contains("lunch") }
-        } else if normalized.contains("did i eat") || normalized.contains("breakfast") {
+            candidates = events.filter {
+                $0.typeRawValue == FactType.meal.rawValue && $0.residentSummary.lowercased().contains("lunch")
+            }
+        } else if normalized.contains("breakfast") {
+            intent = "breakfast"
+            candidates = events.filter {
+                $0.typeRawValue == FactType.meal.rawValue && $0.residentSummary.lowercased().contains("breakfast")
+            }
+        } else if normalized.contains("did i eat") {
             intent = "completed_meal"
             candidates = events.filter { $0.typeRawValue == FactType.meal.rawValue && $0.wasCompleted }
-        } else if normalized.contains("beth") || normalized.contains("daughter") || normalized.contains("visit") || normalized.contains("coming") {
-            intent = "visit"
-            candidates = events.filter { $0.typeRawValue == FactType.visit.rawValue }
+        } else if normalized.contains("garden") || normalized.contains("activity") {
+            intent = "activity_attendance"
+            candidates = events.filter {
+                guard $0.typeRawValue == FactType.activity.rawValue else { return false }
+                if normalized.contains("garden") {
+                    return "\($0.residentSummary) \($0.location ?? "")".lowercased().contains("garden")
+                }
+                return true
+            }
         } else if normalized.contains("call") {
             intent = "call"
             candidates = events.filter { $0.typeRawValue == FactType.call.rawValue }
+        } else if normalized.contains("beth") || normalized.contains("daughter") || normalized.contains("visit") || normalized.contains("coming") {
+            intent = "visit"
+            candidates = events.filter { $0.typeRawValue == FactType.visit.rawValue }
         } else if normalized.contains("next") || normalized.contains("supposed") || normalized.contains("doing") {
             intent = "next_event"
             candidates = events.filter { $0.start >= now && $0.typeRawValue != FactType.currentLocation.rawValue }
@@ -244,21 +365,103 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
                 dataAsOf: now
             )
         } else if let event = selectedCandidates.first, let confirmation = confirmationByEvent[event.id] {
-            decision = StaffAnswerDecision(
-                residentAnswer: ResidentAnswer(
+            if intent == "medication_administration" {
+                if event.wasCompleted && confirmation.sourceType == "medication_log" {
+                    decision = confirmedDecision(
+                        text: "The medication record shows that your morning medication was given at \(shortTime(event.start)).",
+                        event: event,
+                        confirmation: confirmation,
+                        decisionID: decisionID,
+                        dataAsOf: now
+                    )
+                } else {
+                    decision = needsHuman(
+                        "I can’t safely confirm that from the medication record. I’ll ask a caregiver to check now.",
+                        reason: .clinicalQuestion,
+                        decisionID: decisionID,
+                        dataAsOf: now
+                    )
+                }
+            } else if event.typeRawValue == FactType.meal.rawValue {
+                let mealName = intent == "completed_meal" ? mealName(from: event) : intent
+                let occurrenceTime = event.actualOccurrenceAt ?? event.start
+                let text: String
+                if event.wasCompleted {
+                    text = "Yes, you had \(mealName) at \(shortTime(occurrenceTime))\(locationPhrase(event.location))."
+                } else if asksWhetherMealWasCompleted && event.start <= now {
+                    text = "I can’t confirm that you had \(mealName). It was planned for \(shortTime(event.start))\(locationPhrase(event.location))."
+                } else {
+                    text = "\(mealName.capitalized) is planned for \(shortTime(event.start))\(locationPhrase(event.location))."
+                }
+                decision = confirmedDecision(
+                    text: text,
+                    event: event,
+                    confirmation: confirmation,
                     decisionID: decisionID,
-                    outcome: .confirmed,
-                    residentText: event.residentSummary,
-                    residentDetail: event.residentDetail,
-                    location: event.location,
-                    confirmationSource: confirmation.sourceDisplayName,
-                    confirmationTime: confirmation.confirmedAt,
-                    freshness: ServiceFreshness(dataAsOf: now, source: .local, isStale: false),
-                    nextAction: .none
-                ),
-                selectedFactID: event.id,
-                reason: .exactMatch
-            )
+                    dataAsOf: now
+                )
+            } else if intent == "call" && event.wasCompleted {
+                let minutes = max(1, Int(event.end.timeIntervalSince(event.start) / 60))
+                let occurrenceTime = event.actualOccurrenceAt ?? event.start
+                decision = confirmedDecision(
+                    text: "Beth called today at \(shortTime(occurrenceTime)). You spoke for about \(minutes) minutes.",
+                    event: event,
+                    confirmation: confirmation,
+                    decisionID: decisionID,
+                    dataAsOf: now
+                )
+            } else if intent == "call" {
+                decision = confirmedDecision(
+                    text: "A call is planned for \(shortTime(event.start)).",
+                    event: event,
+                    confirmation: confirmation,
+                    decisionID: decisionID,
+                    dataAsOf: now
+                )
+            } else if intent == "wake_time" {
+                if event.wasCompleted {
+                    decision = confirmedDecision(
+                        text: wakeTimeResponse(for: event.actualOccurrenceAt ?? event.start),
+                        event: event,
+                        confirmation: confirmation,
+                        decisionID: decisionID,
+                        dataAsOf: now
+                    )
+                } else {
+                    decision = needsHuman(
+                        "I can’t confirm today’s wake time yet. I can ask someone to check.",
+                        reason: .unconfirmedFact,
+                        decisionID: decisionID,
+                        dataAsOf: now
+                    )
+                }
+            } else if intent == "personal_item" {
+                decision = confirmedDecision(
+                    text: "The latest confirmed note says \(event.residentSummary) This was recorded at \(shortTime(event.start)), so it may have been moved.",
+                    event: event,
+                    confirmation: confirmation,
+                    decisionID: decisionID,
+                    dataAsOf: now
+                )
+            } else if ["activity_attendance", "appointment", "sleep", "daily_care", "visit"].contains(intent) {
+                let labels = lifecycleLabels(for: intent)
+                let time = event.wasCompleted ? (event.actualOccurrenceAt ?? event.start) : event.start
+                decision = confirmedDecision(
+                    text: "\(event.wasCompleted ? labels.completed : labels.planned) \(shortTime(time)).",
+                    event: event,
+                    confirmation: confirmation,
+                    decisionID: decisionID,
+                    dataAsOf: now
+                )
+            } else {
+                decision = confirmedDecision(
+                    text: event.residentSummary,
+                    event: event,
+                    confirmation: confirmation,
+                    decisionID: decisionID,
+                    dataAsOf: now
+                )
+            }
         } else {
             let reason: AnswerReason
             if candidates.contains(where: { $0.stateRawValue == FactState.draft.rawValue }) {
@@ -268,8 +471,39 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
             } else {
                 reason = .missingFact
             }
+            let missingText: String
+            switch intent {
+            case "dinner":
+                missingText = "I don’t have a confirmed dinner record for today. I’ll ask someone to check."
+            case "breakfast", "lunch", "completed_meal":
+                missingText = "I don’t have a confirmed meal record for today. I’ll ask someone to check."
+            case "call":
+                missingText = "I don’t have a confirmed call record for today. I can ask someone to check."
+            case "medication_administration":
+                missingText = "I can’t confirm that from the medication record. I’ll ask a caregiver to check now."
+            case "wake_time":
+                missingText = "You normally wake up around 7:30 AM, but I can’t confirm today’s wake time. I’ll ask someone to check."
+            case "current_location":
+                missingText = "I’m not sure which room you’re in right now. I’ll ask someone to check."
+            case "person_location":
+                missingText = "I’m not sure where that person is right now. I’ll ask someone to check."
+            case "visit":
+                missingText = "I don’t have a confirmed visit record for today. I can ask someone to check."
+            case "activity_attendance":
+                missingText = "I don’t have a confirmed attendance record for that activity. I can ask someone to check."
+            case "appointment":
+                missingText = "I don’t have a confirmed appointment time. I can ask someone to check."
+            case "personal_item":
+                missingText = "I’m not sure where that item is. I’ll ask someone to help look."
+            case "sleep":
+                missingText = "I don’t have a confirmed sleep record for last night. I can ask someone to check."
+            case "daily_care":
+                missingText = "I don’t have a confirmed record for that. I can ask a caregiver to check."
+            default:
+                missingText = "I don’t have a confirmed answer yet. I can ask Erica for help."
+            }
             decision = needsHuman(
-                "I don’t have a confirmed answer yet. I can ask Erica for help.",
+                missingText,
                 reason: reason,
                 decisionID: decisionID,
                 dataAsOf: now
@@ -278,6 +512,88 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
 
         try storeDecision(decision, id: decisionID, question: question, intent: intent, checks: checks)
         return decision.residentAnswer
+    }
+
+    private func confirmedDecision(
+        text: String,
+        event: EventRecord,
+        confirmation: ConfirmationRecord,
+        decisionID: UUID,
+        dataAsOf: Date
+    ) -> StaffAnswerDecision {
+        StaffAnswerDecision(
+            residentAnswer: ResidentAnswer(
+                decisionID: decisionID,
+                outcome: .confirmed,
+                residentText: text,
+                residentDetail: event.residentDetail,
+                location: event.location,
+                confirmationSource: confirmation.sourceDisplayName,
+                confirmationTime: confirmation.confirmedAt,
+                freshness: ServiceFreshness(dataAsOf: dataAsOf, source: .local, isStale: false),
+                nextAction: .none
+            ),
+            selectedFactID: event.id,
+            reason: .exactMatch
+        )
+    }
+
+    private func fixedConfirmedDecision(
+        text: String,
+        decisionID: UUID,
+        dataAsOf: Date
+    ) -> StaffAnswerDecision {
+        StaffAnswerDecision(
+            residentAnswer: ResidentAnswer(
+                decisionID: decisionID,
+                outcome: .confirmed,
+                residentText: text,
+                residentDetail: nil,
+                location: nil,
+                confirmationSource: nil,
+                confirmationTime: nil,
+                freshness: ServiceFreshness(dataAsOf: dataAsOf, source: .local, isStale: false),
+                nextAction: .none
+            ),
+            selectedFactID: nil,
+            reason: .exactMatch
+        )
+    }
+
+    private func wakeTimeResponse(for wakeTime: Date) -> String {
+        let calendar = Calendar.current
+        let usualWakeTime = calendar.date(bySettingHour: 7, minute: 30, second: 0, of: wakeTime) ?? wakeTime
+        let difference = wakeTime.timeIntervalSince(usualWakeTime)
+        if difference > 45 * 60 {
+            return "You woke up at \(shortTime(wakeTime)) today, which was later than your usual time of 7:30 AM."
+        }
+        return "You woke up at \(shortTime(wakeTime)). That was close to your usual time."
+    }
+
+    private func shortTime(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .shortened)
+    }
+
+    private func mealName(from event: EventRecord) -> String {
+        let summary = event.residentSummary.lowercased()
+        if summary.contains("dinner") { return "dinner" }
+        if summary.contains("lunch") { return "lunch" }
+        return "breakfast"
+    }
+
+    private func locationPhrase(_ location: String?) -> String {
+        guard let location, !location.isEmpty else { return "" }
+        return " in the \(location.lowercased())"
+    }
+
+    private func lifecycleLabels(for intent: String) -> (planned: String, completed: String) {
+        switch intent {
+        case "appointment": ("Your appointment is planned for", "You attended your appointment at")
+        case "visit": ("The visit is planned for", "The visit happened at")
+        case "daily_care": ("Your care is planned for", "Your care was completed at")
+        case "sleep": ("The sleep check is planned for", "The sleep record was completed at")
+        default: ("The activity is planned for", "You did the activity at")
+        }
     }
 
     func createHelpRequest(question: String, idempotencyKey: UUID) async throws -> HelpRequestStatus {
@@ -452,7 +768,7 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
         try context.save()
     }
 
-    func completeFact(id: UUID, expectedRevision: Int, caregiver: String) async throws {
+    func completeFact(id: UUID, expectedRevision: Int, actualOccurrenceAt: Date?, caregiver: String) async throws {
         guard let event = try fetchEvents().first(where: { $0.id == id }),
               event.residentID == Self.residentID,
               event.stateRawValue == FactState.confirmed.rawValue,
@@ -463,6 +779,8 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
             throw EventLifecycleError.conflict
         }
         event.wasCompleted = true
+        event.actualOccurrenceAt = actualOccurrenceAt
+        event.completedAt = Date()
         event.revision += 1
         context.insert(AuditRecord(actor: caregiver, action: "Completed event", summary: event.residentSummary))
         try context.save()
@@ -616,6 +934,12 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
         ))
 
         let seeds: [(String, FactType, Int, Int, String, String?, String?, FactState, Bool, String)] = [
+            ("20000000-0000-0000-0000-000000000009", .activity, 7, 20, "You woke up at 7:20 AM.", nil, "Your room", .confirmed, true, "Erica"),
+            ("20000000-0000-0000-0000-000000000010", .personalItem, 8, 40, "your glasses were placed on the bedside table.", nil, "Bedside table", .confirmed, true, "Erica"),
+            ("20000000-0000-0000-0000-000000000011", .appointment, 14, 30, "Your appointment is today at 2:30 PM.", "Erica is taking you.", "Medical office", .confirmed, false, "Erica"),
+            ("20000000-0000-0000-0000-000000000012", .sleep, 6, 30, "The sleep record shows you slept until 7:20 AM and woke twice.", "I can tell you the recorded times, but I can’t determine how well you slept.", nil, .confirmed, true, "Care log"),
+            ("20000000-0000-0000-0000-000000000013", .dailyCare, 8, 30, "Your morning care record says you got dressed at 8:30 AM.", nil, nil, .confirmed, true, "Care log"),
+            ("20000000-0000-0000-0000-000000000014", .personLocation, 14, 10, "The latest update says Margaret was in the activity room at 2:10 PM. She may have moved since then.", nil, "Activity room", .confirmed, true, "Erica"),
             ("20000000-0000-0000-0000-000000000001", .meal, 7, 15, "You woke up and had breakfast.", "Breakfast by a sunny window.", "Your room", .confirmed, true, "Erica"),
             ("20000000-0000-0000-0000-000000000002", .medication, 8, 30, "You took your morning medication.", nil, nil, .confirmed, true, "Medication log"),
             ("20000000-0000-0000-0000-000000000003", .activity, 9, 45, "You sat in the garden with Margaret.", nil, "Garden", .confirmed, true, "Erica"),
@@ -646,10 +970,15 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
             )
             context.insert(event)
             if seed.7 == .confirmed {
+                let sourceType = switch seed.9 {
+                case "Erica": "caregiver"
+                case "Medication log": "medication_log"
+                default: "system"
+                }
                 context.insert(ConfirmationRecord(
                     eventID: id,
                     residentID: Self.residentID,
-                    sourceType: seed.9 == "Erica" ? "caregiver" : "system",
+                    sourceType: sourceType,
                     sourceDisplayName: seed.9,
                     confirmedAt: confirmationTime
                 ))
@@ -755,6 +1084,8 @@ final class LocalCompanionService: CompanionService, HelpRequestTransferService 
             validUntil: event.validUntil,
             isResidentVisible: event.isResidentVisible,
             wasCompleted: event.wasCompleted,
+            actualOccurrenceAt: event.actualOccurrenceAt,
+            completedAt: event.completedAt,
             revision: event.revision,
             correctionOfEventID: event.correctionOfEventID
         )

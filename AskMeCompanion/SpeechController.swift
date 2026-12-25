@@ -6,6 +6,8 @@ import Speech
 @MainActor
 @Observable
 final class SpeechController: NSObject {
+    typealias PermissionRequest = () async -> Bool
+
     enum CaptureState: Equatable {
         case idle
         case requestingPermission
@@ -28,7 +30,19 @@ final class SpeechController: NSObject {
     private var speechActivationTask: Task<Void, Never>?
     private var silenceMonitorTask: Task<Void, Never>?
     private var endpointDetector = SpeechEndpointDetector()
+    private var completionDetector = SpeechCompletionDetector()
     private var debugAudioBufferCount = 0
+    private let requestSpeechAuthorization: PermissionRequest
+    private let requestMicrophonePermission: PermissionRequest
+
+    init(
+        requestSpeechAuthorization: @escaping PermissionRequest = SpeechController.systemSpeechAuthorization,
+        requestMicrophonePermission: @escaping PermissionRequest = SpeechController.systemMicrophonePermission
+    ) {
+        self.requestSpeechAuthorization = requestSpeechAuthorization
+        self.requestMicrophonePermission = requestMicrophonePermission
+        super.init()
+    }
 
     func startListening() async {
         stopListening(deactivateSession: false)
@@ -37,14 +51,15 @@ final class SpeechController: NSObject {
         isReceivingAudio = false
         hasDetectedVoice = false
         endpointDetector.reset()
+        completionDetector.reset()
         debugAudioBufferCount = 0
         state = .requestingPermission
 
-        guard await speechAuthorizationGranted() else {
+        guard await requestSpeechAuthorization() else {
             state = .unavailable("Speech recognition is not available. You can type or choose a question.")
             return
         }
-        guard await microphonePermissionGranted() else {
+        guard await requestMicrophonePermission() else {
             state = .unavailable("Microphone access is off. You can type or choose a question.")
             return
         }
@@ -113,7 +128,12 @@ final class SpeechController: NSObject {
                 Task { @MainActor in
                     guard let self, self.recognitionSessionID == sessionID else { return }
                     if let result {
-                        self.transcript = result.bestTranscription.formattedString
+                        let recognizedText = result.bestTranscription.formattedString
+                        self.transcript = recognizedText
+                        self.completionDetector.observe(transcript: recognizedText, at: Date())
+                        if !recognizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self.startSilenceMonitorIfNeeded()
+                        }
 #if DEBUG
                         print("[Speech] transcript=\(self.transcript.debugDescription) final=\(result.isFinal)")
 #endif
@@ -168,6 +188,7 @@ final class SpeechController: NSObject {
         isReceivingAudio = false
         hasDetectedVoice = false
         endpointDetector.reset()
+        completionDetector.reset()
         debugAudioBufferCount = 0
         if deactivateSession {
             deactivateAudioSession()
@@ -191,6 +212,7 @@ final class SpeechController: NSObject {
                 guard !Task.isCancelled else { return }
                 let utterance = AVSpeechUtterance(string: text)
                 utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.9
+                utterance.voice = Self.preferredSystemVoice()
                 synthesizer.speak(utterance)
             } catch {
                 return
@@ -204,7 +226,7 @@ final class SpeechController: NSObject {
         synthesizer.stopSpeaking(at: .immediate)
     }
 
-    private func speechAuthorizationGranted() async -> Bool {
+    private static func systemSpeechAuthorization() async -> Bool {
         if SFSpeechRecognizer.authorizationStatus() == .authorized { return true }
         return await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
@@ -213,7 +235,7 @@ final class SpeechController: NSObject {
         }
     }
 
-    private func microphonePermissionGranted() async -> Bool {
+    private static func systemMicrophonePermission() async -> Bool {
         if AVAudioApplication.shared.recordPermission == .granted { return true }
         return await AVAudioApplication.requestRecordPermission()
     }
@@ -295,9 +317,7 @@ final class SpeechController: NSObject {
                 guard !Task.isCancelled, let self else { return }
                 guard self.state == .listening else { return }
 
-                let recognizedText = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !recognizedText.isEmpty,
-                   self.endpointDetector.hasReachedEndpoint(at: Date()) {
+                if self.completionDetector.hasReachedEndpoint(at: Date()) {
 #if DEBUG
                     print("[Speech] sustained silence detected; submitting transcript")
 #endif
@@ -305,6 +325,31 @@ final class SpeechController: NSObject {
                     return
                 }
             }
+        }
+    }
+
+    private static func preferredSystemVoice() -> AVSpeechSynthesisVoice? {
+        let preferredLanguage = Locale.preferredLanguages.first ?? "en-US"
+        let preferredLanguageCode = Locale(identifier: preferredLanguage).language.languageCode?.identifier
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { voice in
+            !voice.voiceTraits.contains(.isNoveltyVoice)
+                && !voice.voiceTraits.contains(.isPersonalVoice)
+        }
+        let exactMatches = voices.filter { $0.language == preferredLanguage }
+        let languageMatches = voices.filter { voice in
+            guard let preferredLanguageCode else { return false }
+            return Locale(identifier: voice.language).language.languageCode?.identifier == preferredLanguageCode
+        }
+        let candidates = exactMatches.isEmpty ? languageMatches : exactMatches
+        return candidates.max { voiceQualityScore($0.quality) < voiceQualityScore($1.quality) }
+            ?? AVSpeechSynthesisVoice(language: preferredLanguage)
+    }
+
+    private static func voiceQualityScore(_ quality: AVSpeechSynthesisVoiceQuality) -> Int {
+        switch quality {
+        case .premium: 3
+        case .enhanced: 2
+        default: 1
         }
     }
 
@@ -380,6 +425,30 @@ struct SpeechEndpointDetector {
         hasDetectedVoice = false
         lastVoiceActivityAt = nil
         consecutiveVoiceBuffers = 0
+    }
+}
+
+struct SpeechCompletionDetector {
+    static let transcriptStabilityInterval: TimeInterval = 1.5
+
+    private(set) var transcript = ""
+    private(set) var lastTranscriptChangeAt: Date?
+
+    mutating func observe(transcript newTranscript: String, at timestamp: Date) {
+        let normalized = newTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty, normalized != transcript else { return }
+        transcript = normalized
+        lastTranscriptChangeAt = timestamp
+    }
+
+    func hasReachedEndpoint(at timestamp: Date) -> Bool {
+        guard !transcript.isEmpty, let lastTranscriptChangeAt else { return false }
+        return timestamp.timeIntervalSince(lastTranscriptChangeAt) >= Self.transcriptStabilityInterval
+    }
+
+    mutating func reset() {
+        transcript = ""
+        lastTranscriptChangeAt = nil
     }
 }
 

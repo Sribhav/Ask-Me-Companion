@@ -21,6 +21,7 @@ export type ResidentVisibleEventResponse = {
   location: string | null
   confirmationSource: string
   confirmedAt: string
+  completed: boolean
 }
 
 export type ResidentAnswerResponse = {

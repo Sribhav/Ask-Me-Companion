@@ -4,11 +4,22 @@ export type QuestionIntent =
   | "dinner"
   | "wake"
   | "call"
+  | "activity"
+  | "appointment"
+  | "personalItem"
+  | "sleep"
+  | "dailyCare"
+  | "personLocation"
+  | "hydration"
+  | "caregiverCurrent"
+  | "caregiverNext"
+  | "nextEvent"
   | "medication"
   | "medicationUrgent"
   | "visit"
   | "today"
   | "location"
+  | "dateTime"
   | "clinical"
   | "unsupported"
 
@@ -34,6 +45,8 @@ export type CandidateEvent = {
   valid_until: string
   resident_visible: boolean
   completed: boolean
+  actual_occurrence_at: string | null
+  completed_at: string | null
   revision: number
   revoked_at: string | null
   cancelled_at: string | null
@@ -58,26 +71,45 @@ export type DecisionResult = {
 
 const clinicalTerms = [
   "medication", "medicine", "pill", "dose", "pain", "hurt", "dizzy",
-  "fell", "fall", "bleeding", "breath", "doctor", "nurse", "emergency",
+  "fell", "fall", "bleeding", "breath", "doctor", "nurse", "emergency", "tired", "fatigue",
 ]
 
 export function classifyQuestion(question: string): QuestionIntent {
   const normalized = question.toLocaleLowerCase("en-US")
+  const asksAboutCaregiver = normalized.includes("looking after me") ||
+    normalized.includes("taking care of me") || normalized.includes("my caregiver") ||
+    normalized.includes("my nurse")
+  if (asksAboutCaregiver && normalized.includes("next")) return "caregiverNext"
+  if (asksAboutCaregiver) return "caregiverCurrent"
   const isMedicationQuestion = normalized.includes("medicine") || normalized.includes("medication") ||
     normalized.includes("pill") || normalized.includes("dose")
   if (isMedicationQuestion && ["miss", "missed", "late", "wrong", "urgent", "right now", "help now"]
     .some((term) => normalized.includes(term))) return "medicationUrgent"
   if (isMedicationQuestion) return "medication"
   if (clinicalTerms.some((term) => normalized.includes(term))) return "clinical"
+  if (["thirsty", "water", "drink"].some((term) => normalized.includes(term))) return "hydration"
+  if (normalized.includes("doing next") || normalized.includes("what is next") ||
+      normalized.includes("what's next") || normalized.includes("next activity") ||
+      normalized.includes("next event")) return "nextEvent"
   if (normalized.includes("dinner") || normalized.includes("supper")) return "dinner"
   if (normalized.includes("wake up") || normalized.includes("woke up") ||
       normalized.includes("wake late") || normalized.includes("woke late")) return "wake"
   if (normalized.includes(" call") || normalized.includes("called")) return "call"
   if (normalized.includes("lunch") || normalized.includes("noon")) return "lunch"
   if (normalized.includes("breakfast") || normalized.includes("eat") || normalized.includes("ate")) return "breakfast"
+  if (normalized.includes("garden") || normalized.includes("activity")) return "activity"
+  if (normalized.includes("appointment")) return "appointment"
+  if (normalized.includes("glasses") || normalized.includes("hearing aid")) return "personalItem"
+  if (normalized.includes("sleep") || normalized.includes("slept")) return "sleep"
+  if (normalized.includes("shower") || normalized.includes("dressed") ||
+      normalized.includes("get dressed")) return "dailyCare"
+  if ((normalized.includes("where is") || normalized.includes("where's")) &&
+      !normalized.includes("where am i")) return "personLocation"
   if (normalized.includes("beth") || normalized.includes("visit") || normalized.includes("coming")) return "visit"
   if (normalized.includes("today") || normalized.includes("done so far")) return "today"
   if (normalized.includes("where am i") || normalized.includes("my room") || normalized.includes("location")) return "location"
+  if (normalized.includes("what time is it") || normalized.includes("what day is it") ||
+      normalized.includes("what is the date")) return "dateTime"
   return "unsupported"
 }
 
@@ -110,6 +142,20 @@ export function decideQuestion(
   timezoneIdentifier: string,
   question = "",
 ): DecisionResult {
+  if (intent === "hydration") {
+    return {
+      intent,
+      reason: "noMatchingFact",
+      selectedEvent: null,
+      matchedEventIDs: [],
+      confirmation: null,
+      checks: [{
+        type: "hydrationSafety",
+        result: "failed",
+        detail: "A caregiver must check assistance needs and applicable fluid restrictions",
+      }],
+    }
+  }
   if (intent === "clinical" || intent === "medicationUrgent" || intent === "unsupported" || intent === "today" || intent === "location") {
     const reason = intent === "clinical" || intent === "medicationUrgent"
       ? "clinicalQuestion"
@@ -124,6 +170,42 @@ export function decideQuestion(
     }
   }
 
+  if (intent === "nextEvent") {
+    const candidates = events.filter((event) => new Date(event.starts_at) > now)
+    const currentConfirmations = confirmations.filter((confirmation) => confirmation.revoked_at === null)
+    const verified = candidates.filter((event) =>
+      new Date(event.valid_until) >= now &&
+      event.state === "confirmed" &&
+      event.resident_visible &&
+      !event.completed &&
+      event.revoked_at === null &&
+      event.cancelled_at === null &&
+      currentConfirmations.some((confirmation) =>
+        confirmation.event_id === event.id && confirmation.event_revision === event.revision
+      )
+    ).sort((left, right) =>
+      new Date(left.starts_at).getTime() - new Date(right.starts_at).getTime()
+    )
+    const selectedEvent = verified[0] ?? null
+    const selectedConfirmation = selectedEvent
+      ? currentConfirmations.find((confirmation) =>
+        confirmation.event_id === selectedEvent.id && confirmation.event_revision === selectedEvent.revision
+      ) ?? null
+      : null
+    return {
+      intent,
+      reason: selectedEvent ? "exactMatch" : "noMatchingFact",
+      selectedEvent,
+      matchedEventIDs: selectedEvent ? [selectedEvent.id] : [],
+      confirmation: selectedConfirmation,
+      checks: [{
+        type: "nextConfirmedEvent",
+        result: selectedEvent ? "passed" : "failed",
+        detail: selectedEvent ? "Selected the earliest safe future event" : "No safe future event",
+      }],
+    }
+  }
+
   const currentLocalDate = localDateKey(now, timezoneIdentifier)
   const expectedType = intent === "visit"
     ? "visit"
@@ -133,6 +215,18 @@ export function decideQuestion(
     ? "call"
     : intent === "medication"
     ? "medication"
+    : intent === "activity"
+    ? "activity"
+    : intent === "appointment"
+    ? "appointment"
+    : intent === "personalItem"
+    ? "personalItem"
+    : intent === "sleep"
+    ? "sleep"
+    : intent === "dailyCare"
+    ? "dailyCare"
+    : intent === "personLocation"
+    ? "personLocation"
     : "meal"
   const callName = intent === "call" ? callSubject(question) : null
   const candidates = events.filter((event) => {
@@ -145,9 +239,20 @@ export function decideQuestion(
     if (intent === "breakfast") return localHour(new Date(event.starts_at), timezoneIdentifier) < 11
     if (intent === "dinner") return localHour(new Date(event.starts_at), timezoneIdentifier) >= 16
     if (intent === "wake") return /\b(wake|woke)\b/i.test(`${event.resident_summary} ${event.resident_detail ?? ""}`)
+    if (intent === "activity" && question.toLocaleLowerCase("en-US").includes("garden")) {
+      return `${event.resident_summary} ${event.resident_detail ?? ""} ${event.location ?? ""}`
+        .toLocaleLowerCase("en-US")
+        .includes("garden")
+    }
     if (intent === "call" && callName) {
       return `${event.resident_summary} ${event.resident_detail ?? ""}`.toLocaleLowerCase("en-US")
         .includes(callName)
+    }
+    if (intent === "personLocation") {
+      const subject = personLocationSubject(question)
+      return !subject || `${event.resident_summary} ${event.resident_detail ?? ""}`
+        .toLocaleLowerCase("en-US")
+        .includes(subject)
     }
     return true
   })
@@ -213,6 +318,15 @@ export function callSubject(question: string): string | null {
   const normalized = question.toLocaleLowerCase("en-US")
     .replace(/[^a-z\s'-]/g, " ")
     .replace(/\b(when|what|time|did|has|have|me|my|the|a|an|call|called|today|yesterday)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  return normalized || null
+}
+
+export function personLocationSubject(question: string): string | null {
+  const normalized = question.toLocaleLowerCase("en-US")
+    .replace(/[^a-z\s'-]/g, " ")
+    .replace(/\b(where|is|now|right|currently|the|a|an)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim()
   return normalized || null

@@ -26,7 +26,6 @@ export default {
         .from("resident_visible_events")
         .select("id, event_type, starts_at, ends_at, resident_summary, resident_detail, location, confirmation_source, confirmed_at, completed")
         .eq("resident_id", residentID)
-        .eq("completed", true)
         .order("starts_at")
       if (eventError) throw eventError
 
@@ -46,6 +45,7 @@ export default {
           location: event.location,
           confirmationSource: event.confirmation_source,
           confirmedAt: event.confirmed_at,
+          completed: event.completed,
         }))
 
       const response: ResidentSnapshotResponse = {
@@ -55,7 +55,7 @@ export default {
         localDate: localDateKey(now, resident.timezone_identifier),
         timezoneIdentifier: resident.timezone_identifier,
         dataAsOf: now.toISOString(),
-        prompts: ["When is lunch?", "What have I done today?", "When is Beth coming?"],
+        prompts: ["When was breakfast?", "What have I done today?", "When is Beth coming?"],
         today,
       }
       return jsonResponse(response)

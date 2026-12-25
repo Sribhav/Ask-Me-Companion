@@ -65,28 +65,38 @@
 
 ## Milestone 7 — Accessibility and pilot readiness
 
+### Event lifecycle consistency fixes
+
+1. Route resident overview wording such as “What’s for today?” directly to Today so an overview response cannot appear without the timeline. **Implemented December 12, 2026.**
+2. Replace display-only shift assignments with shifts backed by provisioned caregiver identities; until Alex has an account and resident grant, hosted development shifts must reference Erica only. **Implemented and deployed December 12, 2026; hosted schema lint passes.**
+3. Model scheduled time separately from completion time. Confirmation publishes a resident-visible planned event; completion records `completed_at` without overwriting the scheduled time. **Implemented and deployed December 12, 2026.**
+4. Generate lifecycle-aware resident wording: draft/unconfirmed before caregiver confirmation, “planned at …” after confirmation, and “you did … at …” after completion. **Implemented and deployed December 12, 2026 for meals, calls, visits, activities, appointments, sleep, daily care, wake observations, and medication-safe responses.**
+5. Include confirmed planned events and confirmed completed events in Today with distinct status treatment, while continuing to exclude drafts, revoked records, and unauthorized data. **Implemented and deployed December 12, 2026.**
+6. Define delayed completion behavior: if a noon event is marked complete at 6 PM, preserve noon as the scheduled time and record 6 PM as the documentation time unless the caregiver supplies an explicit actual occurrence time. Never claim the event happened at 6 PM merely because that is when it was marked complete. **Implemented December 12, 2026, including caregiver actual-occurrence-time input.**
+
 ### Accessibility
 
-1. Audit every resident screen at all accessibility Dynamic Type sizes and repair clipping, overlap, and fixed-height layouts.
-2. Audit VoiceOver order, labels, traits, focus changes, and announcements for listening, resolving, answers, Today, and support status.
-3. Measure WCAG contrast for all resident and caregiver states, including disabled controls and error/support screens.
-4. Respect Reduce Motion and avoid animation-dependent status communication.
-5. Verify every critical path works through touch/typing without speech.
+1. Audit every resident screen at all accessibility Dynamic Type sizes and repair clipping, overlap, and fixed-height layouts. **Source audit and AX5 layout repairs implemented December 12, 2026; automated largest-text resident timeline coverage added.**
+2. Audit VoiceOver order, labels, traits, focus changes, and announcements for listening, resolving, answers, Today, and support status. **Implemented December 12, 2026; resident UI tests now assert combined accessible timeline rows.**
+3. Measure WCAG contrast for all resident and caregiver states, including disabled controls and error/support screens. **Branded resident foreground/background pairs measured and repaired to exceed 4.5:1 on December 12, 2026; system semantic disabled and error colors remain adaptive.**
+4. Respect Reduce Motion and avoid animation-dependent status communication. **Implemented globally December 12, 2026; state changes remain communicated through text, symbols, and accessibility labels.**
+5. Verify every critical path works through touch/typing without speech. **Implemented December 12, 2026: typing is always available independently of speech state, quick choices and Today remain touch-accessible, and XCUI coverage exercises a typed confirmed question.**
 6. Test speech recognition, interruptions, and synthesis on supported physical iPhones.
 
 ### Automated reliability
 
-1. Add service contract/decoding fixtures for every Auth, Edge Function, PostgREST, and RPC response, including legacy backend values.
-2. Add Edge Function integration tests beyond the current pure decision-rule tests.
+1. Add service contract/decoding fixtures for every Auth, Edge Function, PostgREST, and RPC response, including legacy backend values. **Core boundary fixtures implemented December 12, 2026 for Auth sign-in/refresh, resident snapshot/answer/help lifecycle Edge Functions, PostgREST legacy provider state, and scalar RPC decoding, including malformed-response rejection.**
+2. Add Edge Function integration tests beyond the current pure decision-rule tests. **Implemented December 12, 2026 for HTTP request/response contracts and resident grant/device authorization using real Fetch API requests and chained database test doubles.**
 3. Create an XCUIAutomation target covering:
-   - Resident confirmed answer.
-   - Unanswered question and Ask Erica.
-   - Today timeline.
-   - Caregiver login and request acknowledgement.
-   - Draft, preview, and confirmation.
+   - Resident confirmed answer. **Implemented and passing December 13, 2026.**
+   - Unanswered question and Ask Erica. **Implemented and passing December 13, 2026.**
+   - Today timeline. **Implemented and passing December 13, 2026.**
+   - Caregiver login and request acknowledgement. **Implemented December 13, 2026; acknowledgement now exercises the seeded request through its acknowledged UI state.**
+   - Draft, preview, and confirmation. **Preview and confirmation implemented and passing December 13, 2026.**
    - Access denial/revocation.
-4. Diagnose and eliminate the hosted simulator test-runner hang.
-5. Automate the required failure matrix: permissions, microphone interruption, offline/intermittent network, expired auth, database/function failure, timeout, stale cache, repeated taps, provider outage, no recipient, conflicts, competing edits, revoked access, lost device, and timezone rollover.
+   - Caregiver navigation to the Shift coverage tab. **Implemented and passing December 13, 2026.**
+4. Diagnose and eliminate the hosted simulator test-runner hang. **Resolved December 13, 2026 by disabling automatic speech capture during UI tests, isolating stored authentication state, terminating launched apps in teardown, and bounding individual test execution; the complete 95-test plan passes.**
+5. Automate the required failure matrix: permissions, microphone interruption, offline/intermittent network, expired auth, database/function failure, timeout, stale cache, repeated taps, provider outage, no recipient, conflicts, competing edits, revoked access, lost device, and timezone rollover. **Automated coverage implemented through December 13, 2026 for speech and microphone permission denial with typed/quick-choice fallback, background/microphone interruption, offline and intermittent-network recovery, timeout faults, expired authentication refresh, database/function failure, stale cache, repeated help taps, provider outage retry, no-recipient fallback, revision conflicts/competing edits, revoked facts/access, lost-device authorization, and timezone rollover.**
 
 ### Pilot gate
 

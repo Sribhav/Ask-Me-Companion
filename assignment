@@ -1,0 +1,18 @@
+Show the current, finished version of your MVP. Include:
+
+    A brief reminder of what the product does and for whom
+    A complete walkthrough of the main user experience
+    All completed Must-Have features
+    Any known limitation that is important for a tester to understand
+
+Use a concise checklist or bullets to confirm the current state:
+
+    Must-Have features completed (or clearly identify any exception)
+    Major bugs fixed or documented
+    Works in a fresh/incognito browser or equivalent clean environment
+    Instructions are clear enough for someone else to try it
+
+List the 2–4 most important things that still do not work perfectly. For each, state the issue and what you would do with more time. Honest limitations are better than hidden problems.
+
+
+The main deltas from the last demo are - added more questions on resident side - caregiver side actively refreshes - caregiver side has better selections - image upload for caregiver - caregiver responses show up for resident - caregivers can modify events

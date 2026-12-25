@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 @MainActor
-final class SupabaseCompanionService: CompanionService, DeviceAuthenticationService, AccessAdministrationService, PhotoConsentAdministrationService, CaregiverChangeStreamingService, NotificationEndpointService, NotificationDeliveryAttemptService, HelpRequestTransferService {
+final class SupabaseCompanionService: CompanionService, ConversationService, DeviceAuthenticationService, AccessAdministrationService, PhotoConsentAdministrationService, ImageQuestionConsentAdministrationService, ImageQuestionAuthorizationService, CaregiverChangeStreamingService, NotificationEndpointService, NotificationDeliveryAttemptService, HelpRequestTransferService, CaregiverShiftService {
     private let configuration: SupabaseConfiguration
     private let sessionStore: AuthenticatedSessionStore
     private let snapshotCache: ResidentSnapshotCache
@@ -76,7 +76,8 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                 summary: event.summary,
                 confirmedBy: event.confirmationSource,
                 confirmedAt: event.confirmedAt,
-                isCurrent: type == .currentLocation
+                isCurrent: type == .currentLocation,
+                wasCompleted: event.completed
             )
         }
 
@@ -117,6 +118,13 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
         )
     }
 
+    func continueConversation(_ request: ConversationTurnRequest) async throws -> ConversationTurnResponse {
+        try await invoke(
+            "continue-resident-conversation",
+            body: request
+        )
+    }
+
     func createHelpRequest(question: String, idempotencyKey: UUID) async throws -> HelpRequestStatus {
         let response: HelpResponse = try await invoke(
             "create-help-request",
@@ -142,10 +150,13 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
     }
 
     func caregiverAccessContext() async throws -> CaregiverAccessContext {
+        let session = try await validSession(forceRefresh: false)
+        let authenticatedUserID = try Self.userID(fromAccessToken: session.accessToken)
         let profiles: [ProfileResponse] = try await restGet(
             path: "user_profiles",
             queryItems: [
-                URLQueryItem(name: "select", value: "display_name"),
+                URLQueryItem(name: "select", value: "user_id,display_name"),
+                URLQueryItem(name: "user_id", value: "eq.\(authenticatedUserID.uuidString.lowercased())"),
                 URLQueryItem(name: "limit", value: "1")
             ]
         )
@@ -158,8 +169,9 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
             queryItems: [
                 URLQueryItem(
                     name: "select",
-                    value: "id,resident_id,access_role,status,capabilities,granted_at,accepted_at,expires_at,suspended_at,revoked_at,residents(display_name)"
+                    value: "id,user_id,resident_id,access_role,status,capabilities,granted_at,accepted_at,expires_at,suspended_at,revoked_at,residents(display_name)"
                 ),
+                URLQueryItem(name: "user_id", value: "eq.\(authenticatedUserID.uuidString.lowercased())"),
                 URLQueryItem(name: "status", value: "eq.active"),
                 URLQueryItem(name: "order", value: "granted_at.asc")
             ]
@@ -173,7 +185,8 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                   response.expiresAt.map({ $0 > now }) ?? true else {
                 return nil
             }
-            guard let id = UUID(uuidString: response.id),
+            guard response.userID.lowercased() == authenticatedUserID.uuidString.lowercased(),
+                  let id = UUID(uuidString: response.id),
                   let residentID = UUID(uuidString: response.residentID),
                   let relationship = AccessRelationship(rawValue: response.accessRole) else {
                 throw SupabaseServiceError.invalidResponse
@@ -189,7 +202,10 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                 expiresAt: response.expiresAt
             )
         }
-        return CaregiverAccessContext(profileDisplayName: profile.displayName, grants: grants)
+        return CaregiverAccessContext(
+            profileDisplayName: profile.displayName,
+            grants: Self.effectiveGrants(from: grants)
+        )
     }
 
     func selectCaregiverResident(_ residentID: UUID) throws {
@@ -352,12 +368,40 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
         let data = payload["data"] as? [String: Any]
         let table = data?["table"] as? String ?? payload["table"] as? String
         return switch table {
-        case "events", "confirmations": .facts
+        case "events", "confirmations", "shifts": .facts
         case "answer_decisions", "decision_checks": .decisions
         case "help_requests", "help_recipients", "notification_attempts", "help_fallback_queue": .requests
         case "audit_entries": .audit
         case "resident_access", "access_invitations", "user_profiles": .access
         default: nil
+        }
+    }
+
+    func caregiverShifts() async throws -> [CaregiverShift] {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        let responses: [CaregiverShiftResponse] = try await restGet(
+            path: "shifts",
+            queryItems: [
+                URLQueryItem(name: "select", value: "id,resident_id,caregiver_display_name,starts_at,ends_at"),
+                URLQueryItem(name: "resident_id", value: "eq.\(caregiverResidentID.uuidString.lowercased())"),
+                URLQueryItem(name: "ends_at", value: "gt.now()"),
+                URLQueryItem(name: "order", value: "starts_at.asc")
+            ]
+        )
+        return try responses.map { response in
+            guard let id = UUID(uuidString: response.id),
+                  let residentID = UUID(uuidString: response.residentID) else {
+                throw SupabaseServiceError.invalidResponse
+            }
+            return CaregiverShift(
+                id: id,
+                residentID: residentID,
+                caregiverDisplayName: response.caregiverDisplayName,
+                startsAt: response.startsAt,
+                endsAt: response.endsAt
+            )
         }
     }
 
@@ -370,7 +414,7 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
             queryItems: [
                 URLQueryItem(
                     name: "select",
-                    value: "id,resident_id,event_type,starts_at,ends_at,timezone_identifier,resident_summary,resident_detail,location,state,valid_until,resident_visible,completed,revision,correction_of_event_id,confirmations(source_display_name,confirmed_at,revoked_at)"
+                    value: "id,resident_id,event_type,starts_at,ends_at,timezone_identifier,resident_summary,resident_detail,location,state,valid_until,resident_visible,completed,actual_occurrence_at,completed_at,revision,correction_of_event_id,confirmations(source_display_name,confirmed_at,revoked_at)"
                 ),
                 URLQueryItem(name: "resident_id", value: "eq.\(caregiverResidentID.uuidString.lowercased())"),
                 URLQueryItem(name: "valid_until", value: "gt.now()"),
@@ -403,6 +447,8 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                 validUntil: response.validUntil,
                 isResidentVisible: response.residentVisible,
                 wasCompleted: response.completed,
+                actualOccurrenceAt: response.actualOccurrenceAt,
+                completedAt: response.completedAt,
                 revision: response.revision,
                 correctionOfEventID: response.correctionOfEventID.flatMap(UUID.init(uuidString:))
             )
@@ -536,7 +582,7 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
         }
     }
 
-    func completeFact(id: UUID, expectedRevision: Int, caregiver: String) async throws {
+    func completeFact(id: UUID, expectedRevision: Int, actualOccurrenceAt: Date?, caregiver: String) async throws {
         do {
             let _: Int = try await restWrite(
                 path: "rpc/complete_event",
@@ -544,7 +590,8 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                 queryItems: [],
                 body: CompleteEventRequest(
                     eventID: id.uuidString.lowercased(),
-                    expectedRevision: expectedRevision
+                    expectedRevision: expectedRevision,
+                    actualOccurrenceAt: actualOccurrenceAt
                 )
             )
         } catch SupabaseServiceError.server(_, let message)
@@ -988,6 +1035,48 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
                 residentID: caregiverResidentID.uuidString.lowercased(),
                 granted: enabled
             )
+        )
+    }
+
+    func imageQuestionConsentEnabled() async throws -> Bool {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        return try await restWrite(
+            path: "rpc/get_image_question_consent_status",
+            method: "POST",
+            queryItems: [],
+            body: PhotoConsentStatusRequest(residentID: caregiverResidentID.uuidString.lowercased())
+        )
+    }
+
+    func setImageQuestionConsentEnabled(_ enabled: Bool) async throws -> Bool {
+        guard let caregiverResidentID else {
+            throw CaregiverSelectionError.residentNotFound
+        }
+        return try await restWrite(
+            path: "rpc/set_image_question_consent",
+            method: "POST",
+            queryItems: [],
+            body: SetPhotoConsentRequest(
+                residentID: caregiverResidentID.uuidString.lowercased(),
+                granted: enabled
+            )
+        )
+    }
+
+    func imageQuestionsAuthorized() async throws -> Bool {
+        let resolvedResidentID: UUID
+        if let residentID {
+            resolvedResidentID = residentID
+        } else {
+            resolvedResidentID = try await residentSnapshot().residentID
+        }
+        return try await restWrite(
+            path: "rpc/image_questions_are_authorized",
+            method: "POST",
+            queryItems: [],
+            body: PhotoConsentStatusRequest(residentID: resolvedResidentID.uuidString.lowercased())
         )
     }
 
@@ -1460,6 +1549,48 @@ final class SupabaseCompanionService: CompanionService, DeviceAuthenticationServ
         UUID(uuidString: "10000000-0000-0000-0000-000000000002")!,
         UUID(uuidString: "10000000-0000-0000-0000-000000000003")!
     ]
+
+    private static func userID(fromAccessToken token: String) throws -> UUID {
+        let segments = token.split(separator: ".")
+        guard segments.count == 3 else { throw SupabaseServiceError.authenticationFailed }
+        var payload = String(segments[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        payload.append(String(repeating: "=", count: (4 - payload.count % 4) % 4))
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONDecoder().decode(AccessTokenClaims.self, from: data),
+              let userID = UUID(uuidString: claims.subject) else {
+            throw SupabaseServiceError.authenticationFailed
+        }
+        return userID
+    }
+
+    private static func effectiveGrants(from grants: [ResidentAccessGrant]) -> [ResidentAccessGrant] {
+        Dictionary(grouping: grants, by: \.residentID).values.compactMap { residentGrants in
+            guard let preferred = residentGrants.max(by: {
+                relationshipPriority($0.relationship) < relationshipPriority($1.relationship)
+            }) else { return nil }
+            return ResidentAccessGrant(
+                id: preferred.id,
+                residentID: preferred.residentID,
+                residentDisplayName: preferred.residentDisplayName,
+                relationship: preferred.relationship,
+                capabilities: residentGrants.reduce(into: []) { $0.formUnion($1.capabilities) },
+                grantedAt: residentGrants.map(\.grantedAt).min() ?? preferred.grantedAt,
+                expiresAt: preferred.expiresAt
+            )
+        }
+        .sorted { $0.residentDisplayName.localizedStandardCompare($1.residentDisplayName) == .orderedAscending }
+    }
+
+    private static func relationshipPriority(_ relationship: AccessRelationship) -> Int {
+        switch relationship {
+        case .residentDevice: 0
+        case .family: 1
+        case .caregiver: 2
+        case .administrator: 3
+        }
+    }
 }
 
 private extension ISO8601DateFormatter {
@@ -1473,6 +1604,14 @@ private extension ISO8601DateFormatter {
 }
 
 private struct EmptyRequest: Encodable {}
+
+private struct AccessTokenClaims: Decodable {
+    let subject: String
+
+    enum CodingKeys: String, CodingKey {
+        case subject = "sub"
+    }
+}
 
 private struct AskRequest: Encodable {
     let question: String
@@ -1644,10 +1783,19 @@ private struct TransitionEventRequest: Encodable {
 private struct CompleteEventRequest: Encodable {
     let eventID: String
     let expectedRevision: Int
+    let actualOccurrenceAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case eventID = "target_event_id"
         case expectedRevision = "expected_revision"
+        case actualOccurrenceAt = "actual_occurrence_at"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(eventID, forKey: .eventID)
+        try container.encode(expectedRevision, forKey: .expectedRevision)
+        try container.encode(actualOccurrenceAt, forKey: .actualOccurrenceAt)
     }
 }
 
@@ -1690,6 +1838,22 @@ private struct EventWriteResponse: Decodable {
     let revision: Int
 }
 
+private struct CaregiverShiftResponse: Decodable {
+    let id: String
+    let residentID: String
+    let caregiverDisplayName: String
+    let startsAt: Date
+    let endsAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case residentID = "resident_id"
+        case caregiverDisplayName = "caregiver_display_name"
+        case startsAt = "starts_at"
+        case endsAt = "ends_at"
+    }
+}
+
 private struct CaregiverEventResponse: Decodable {
     let id: String
     let residentID: String
@@ -1704,6 +1868,8 @@ private struct CaregiverEventResponse: Decodable {
     let validUntil: Date
     let residentVisible: Bool
     let completed: Bool
+    let actualOccurrenceAt: Date?
+    let completedAt: Date?
     let revision: Int
     let correctionOfEventID: String?
     let confirmations: [CaregiverConfirmationResponse]
@@ -1722,6 +1888,8 @@ private struct CaregiverEventResponse: Decodable {
         case validUntil = "valid_until"
         case residentVisible = "resident_visible"
         case completed
+        case actualOccurrenceAt = "actual_occurrence_at"
+        case completedAt = "completed_at"
         case revision
         case correctionOfEventID = "correction_of_event_id"
         case confirmations
@@ -1791,15 +1959,18 @@ private struct AuditEntryResponse: Decodable {
 }
 
 private struct ProfileResponse: Decodable {
+    let userID: String
     let displayName: String
 
     enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
         case displayName = "display_name"
     }
 }
 
 private struct AccessGrantResponse: Decodable {
     let id: String
+    let userID: String
     let residentID: String
     let accessRole: String
     let status: String
@@ -1813,6 +1984,7 @@ private struct AccessGrantResponse: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id
+        case userID = "user_id"
         case residentID = "resident_id"
         case accessRole = "access_role"
         case status
@@ -1901,6 +2073,7 @@ private struct SnapshotEvent: Decodable {
     let location: String?
     let confirmationSource: String
     let confirmedAt: Date
+    let completed: Bool
 }
 
 private struct AnswerResponse: Decodable {

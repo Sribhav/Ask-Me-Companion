@@ -3,7 +3,7 @@ begin;
 set local role postgres;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(74);
+select plan(82);
 
 create temporary table invitation_test_token (token text not null);
 grant select, insert on invitation_test_token to authenticated;
@@ -81,31 +81,31 @@ insert into public.registered_devices (
 
 insert into public.events (
     id, resident_id, event_type, starts_at, ends_at, timezone_identifier,
-    resident_summary, state, valid_until, resident_visible, completed, revision
+    resident_summary, state, valid_until, resident_visible, completed, completed_at, revision
 ) values
 (
     'c0000000-0000-0000-0000-000000000001',
     'b0000000-0000-0000-0000-000000000001',
     'meal', now() - interval '2 hours', now() - interval '1 hour',
-    'America/New_York', 'Confirmed breakfast', 'confirmed', now() + interval '1 day', true, true, 1
+    'America/New_York', 'Confirmed breakfast', 'confirmed', now() + interval '1 day', true, true, now() - interval '1 hour', 1
 ),
 (
     'c0000000-0000-0000-0000-000000000002',
     'b0000000-0000-0000-0000-000000000001',
     'visit', now() + interval '2 hours', now() + interval '3 hours',
-    'America/New_York', 'Draft visit', 'draft', now() + interval '1 day', true, false, 1
+    'America/New_York', 'Draft visit', 'draft', now() + interval '1 day', true, false, null, 1
 ),
 (
     'c0000000-0000-0000-0000-000000000003',
     'b0000000-0000-0000-0000-000000000002',
     'meal', now(), now() + interval '1 hour',
-    'America/Chicago', 'Other resident meal', 'confirmed', now() + interval '1 day', true, false, 1
+    'America/Chicago', 'Other resident meal', 'confirmed', now() + interval '1 day', true, false, null, 1
 ),
 (
     'c0000000-0000-0000-0000-000000000004',
     'b0000000-0000-0000-0000-000000000001',
     'activity', now() + interval '4 hours', now() + interval '5 hours',
-    'America/New_York', 'Activity awaiting confirmation', 'draft', now() + interval '1 day', true, false, 1
+    'America/New_York', 'Activity awaiting confirmation', 'draft', now() + interval '1 day', true, false, null, 1
 );
 
 insert into public.confirmations (
@@ -759,6 +759,72 @@ select ok(
         'b0000000-0000-0000-0000-000000000001', 'view_timeline'
     ),
     'account deactivation immediately removes resident capability'
+);
+
+select ok(
+    not has_function_privilege(
+        'authenticated',
+        'public.bootstrap_first_resident_administrator(uuid,uuid,text)',
+        'EXECUTE'
+    ),
+    'authenticated clients cannot execute the first-administrator bootstrap'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000007';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000007","email":"admin@test.invalid"}';
+select lives_ok(
+    $$select public.set_image_question_consent(
+        'b0000000-0000-0000-0000-000000000001', true
+      )$$,
+    'administrator may grant the separate image-question consent'
+);
+select ok(
+    public.get_image_question_consent_status(
+        'b0000000-0000-0000-0000-000000000001'
+    ),
+    'granted image-question consent is reported as active'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000002';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000002","email":"caregiver-one@test.invalid"}';
+select throws_ok(
+    $$select public.set_image_question_consent(
+        'b0000000-0000-0000-0000-000000000001', false
+      )$$,
+    'Image-question consent administration is not authorized.',
+    'ordinary caregivers cannot change image-question consent'
+);
+select ok(
+    public.image_questions_are_authorized(
+        'b0000000-0000-0000-0000-000000000001'
+    ),
+    'authorized resident access can read the boolean image-question decision'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000003';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000003","email":"unrelated@test.invalid"}';
+select throws_ok(
+    $$select public.image_questions_are_authorized(
+        'b0000000-0000-0000-0000-000000000001'
+      )$$,
+    '42501',
+    'Image-question authorization is not available.',
+    'unrelated accounts cannot read image-question authorization'
+);
+
+set local request.jwt.claim.sub = 'a0000000-0000-0000-0000-000000000007';
+set local request.jwt.claims = '{"sub":"a0000000-0000-0000-0000-000000000007","email":"admin@test.invalid"}';
+select lives_ok(
+    $$select public.set_image_question_consent(
+        'b0000000-0000-0000-0000-000000000001', false
+      )$$,
+    'administrator may revoke image-question consent'
+);
+select ok(
+    not public.image_questions_are_authorized(
+        'b0000000-0000-0000-0000-000000000001'
+    ),
+    'revocation immediately disables resident image questions'
 );
 
 select * from finish();

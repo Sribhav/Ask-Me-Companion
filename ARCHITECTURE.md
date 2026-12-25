@@ -58,6 +58,7 @@ flowchart LR
 | Domain contracts | `CompanionModels.swift`, `CompanionService.swift` | App-facing models and service protocols. `LocalCompanionService` is the offline/demo implementation. |
 | Remote adapter | `SupabaseCompanionService.swift` | Authentication, Edge Function calls, PostgREST queries, RPC calls, response decoding, session refresh, and snapshot caching. |
 | Speech | `SpeechController.swift` | Apple speech recognition, microphone endpoint detection, and spoken responses. |
+| Image questions | `CameraCaptureView.swift`, `ImageQuestionAnalyzer.swift` | Explicit camera capture and non-retained, on-device Vision classification with confidence and sensitive-category fallbacks. |
 | Optional hosted voice | `VoiceSessionBroker.swift` | Requests a short-lived provider session without embedding provider secrets in the app. |
 | Backend | `supabase/functions`, `supabase/migrations` | Resident-safe functions, help routing, database schema, RLS policies, RPCs, fixtures, and storage authorization. |
 
@@ -74,6 +75,7 @@ The resident device uses a `resident_device` access grant plus an active `regist
 5. If the answer needs a person, tapping **Ask Erica** calls `create-help-request` with a new idempotency key.
 6. The request is persisted and assigned to authorized caregivers. The caregiver inbox is the primary delivery channel; an external webhook is optional.
 7. The resident can poll `get-help-request-status` for acknowledgement or response.
+8. If an administrator has recorded image-question consent, the resident may explicitly open the camera. Vision classification runs on-device; no captured image is uploaded or retained, and uncertain or sensitive results use the caregiver fallback.
 
 ### Caregiver mode
 
@@ -249,6 +251,7 @@ The app reads these configuration values from process environment or `Info.plist
 | `ASKME_DEVICE_EMAIL`, `ASKME_DEVICE_PASSWORD` | Optional Debug-only bootstrap credentials supplied through a private per-user scheme; Release ignores them. |
 | `ASKME_VOICE_PROVIDER` | `appleOnDevice`, `openAILive`, or `amazonNovaSonic`. |
 | `VOICE_SESSION_BROKER_URL` | Required HTTPS broker URL for hosted voice providers. |
+| `ASKME_NOTIFICATION_DELIVERY` | `inAppOnly` by default; set to `apns` only when push signing and provider credentials are configured. |
 
 Supabase deployment units:
 

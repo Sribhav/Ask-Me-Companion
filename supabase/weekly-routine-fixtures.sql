@@ -1,5 +1,6 @@
 -- Fictional three-week schedule for Maggie's development profile.
--- These are confirmed plans, not evidence that an activity was completed.
+-- These are unconfirmed plans. A caregiver must explicitly confirm a row
+-- before it can support a resident answer.
 
 -- Preserve legacy generated records because answer decisions may reference
 -- them. Revoke their confirmations and events before publishing date-based
@@ -121,29 +122,13 @@ with days as (
     (local_date + start_time) at time zone 'America/New_York',
     (local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York',
     'America/New_York',
-    case
-      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
-           and slot = 'breakfast' then 'You had breakfast at 8:00 AM.'
-      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
-           and slot = 'lunch' then 'You had lunch at 12:00 PM.'
-      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
-           and slot = 'dinner' then 'You had dinner at 6:00 PM.'
-      else summary
-    end,
-    case
-      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
-           and slot = 'breakfast' then 'You had oatmeal, berries, and tea.'
-      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
-           and slot = 'lunch' then 'You had soup and a sandwich.'
-      when ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now()
-           and slot = 'dinner' then 'You had the planned evening meal.'
-      else detail
-    end,
+    summary,
+    detail,
     location,
-    'confirmed',
+    'draft',
     (local_date + interval '1 day') at time zone 'America/New_York',
     true,
-    ((local_date + start_time + make_interval(mins => duration_minutes)) at time zone 'America/New_York') <= now(),
+    false,
     1,
     'caregiver',
     format('maggie-weekly-routine:%s:%s', local_date, slot)
@@ -166,24 +151,5 @@ with days as (
     cancelled_at = null
   returning id, resident_id, revision, provenance_reference
 )
-insert into public.confirmations (
-  id, event_id, resident_id, event_revision, source_type,
-  source_display_name, confirmed_at
-)
-select
-  md5('confirmation-' || provenance_reference)::uuid,
-  id,
-  resident_id,
-  revision,
-  'caregiver',
-  'Erica',
-  now()
-from upserted
-on conflict (id) do update set
-  event_revision = excluded.event_revision,
-  source_type = excluded.source_type,
-  source_display_name = excluded.source_display_name,
-  confirmed_at = excluded.confirmed_at,
-  revoked_at = null,
-  revoked_by = null,
-  revocation_reason = null;
+select count(*) as routine_events_seeded
+from upserted;

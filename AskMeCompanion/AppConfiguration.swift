@@ -14,6 +14,11 @@ enum VoiceProvider: String, Codable, Equatable, Sendable {
     case amazonNovaSonic
 }
 
+enum NotificationDeliveryMode: String, Codable, Equatable, Sendable {
+    case inAppOnly
+    case apns
+}
+
 struct VoiceConfiguration: Equatable, Sendable {
     let provider: VoiceProvider
     let sessionBrokerURL: URL?
@@ -30,6 +35,7 @@ struct AppConfiguration: Equatable {
     let serviceEnvironment: ServiceEnvironment
     let supabase: SupabaseConfiguration?
     let voice: VoiceConfiguration
+    let notificationDeliveryMode: NotificationDeliveryMode
 
     static func loadForCurrentProcess(
         bundle: Bundle = .main,
@@ -64,9 +70,18 @@ struct AppConfiguration: Equatable {
         }
 
         let voice = try loadVoiceConfiguration(environment: environment, bundle: bundle)
+        let notificationDeliveryMode = try loadNotificationDeliveryMode(
+            environment: environment,
+            bundle: bundle
+        )
 
         guard serviceEnvironment != .local else {
-            return AppConfiguration(serviceEnvironment: .local, supabase: nil, voice: voice)
+            return AppConfiguration(
+                serviceEnvironment: .local,
+                supabase: nil,
+                voice: voice,
+                notificationDeliveryMode: notificationDeliveryMode
+            )
         }
 
         let rawURL = environment["SUPABASE_URL"]
@@ -97,8 +112,23 @@ struct AppConfiguration: Equatable {
                 deviceEmail: deviceEmail,
                 devicePassword: devicePassword
             ),
-            voice: voice
+            voice: voice,
+            notificationDeliveryMode: notificationDeliveryMode
         )
+    }
+
+    private static func loadNotificationDeliveryMode(
+        environment: [String: String],
+        bundle: Bundle
+    ) throws -> NotificationDeliveryMode {
+        let rawMode = environment["ASKME_NOTIFICATION_DELIVERY"]
+            ?? bundle.object(forInfoDictionaryKey: "AskMeNotificationDelivery") as? String
+            ?? NotificationDeliveryMode.inAppOnly.rawValue
+
+        guard let mode = NotificationDeliveryMode(rawValue: rawMode) else {
+            throw AppConfigurationError.invalidNotificationDeliveryMode(rawMode)
+        }
+        return mode
     }
 
     private static func loadVoiceConfiguration(
@@ -131,6 +161,7 @@ struct AppConfiguration: Equatable {
 enum AppConfigurationError: LocalizedError, Equatable {
     case invalidServiceEnvironment(String)
     case invalidVoiceProvider(String)
+    case invalidNotificationDeliveryMode(String)
     case missingOrInvalidSupabaseURL
     case missingSupabaseAnonKey
     case missingOrInvalidVoiceSessionBrokerURL
@@ -142,6 +173,8 @@ enum AppConfigurationError: LocalizedError, Equatable {
             "Unknown service environment: \(value)."
         case .invalidVoiceProvider(let value):
             "Unknown voice provider: \(value)."
+        case .invalidNotificationDeliveryMode(let value):
+            "Unknown notification delivery mode: \(value)."
         case .missingOrInvalidSupabaseURL:
             "SupabaseURL must be configured with a valid HTTPS URL."
         case .missingSupabaseAnonKey:
@@ -249,10 +282,13 @@ struct KeychainError: LocalizedError {
 
 @MainActor
 enum AppDependencyFactory {
-    static func makeService(configuration: AppConfiguration) throws -> any CompanionService {
+    static func makeService(
+        configuration: AppConfiguration,
+        useInMemoryLocalStore: Bool = false
+    ) throws -> any CompanionService {
         switch configuration.serviceEnvironment {
         case .local:
-            return try LocalCompanionService()
+            return try LocalCompanionService(inMemory: useInMemoryLocalStore)
         case .development, .staging, .production:
             guard let supabase = configuration.supabase else {
                 throw AppConfigurationError.missingSupabaseConfiguration

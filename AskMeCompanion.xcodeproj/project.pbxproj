@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXContainerItemProxy section */
+		6416D89C30C5A04800EFFEAF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 000000000000000100000000;
+			remoteInfo = AskMeCompanion;
+		};
 		64F7746130A53F8E0088C8E6 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 000000000000000000000000 /* Project object */;
@@ -18,6 +25,7 @@
 
 /* Begin PBXFileReference section */
 		000000000000000000000120 /* AskMeCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AskMeCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6416D89530C59CD800EFFEAF /* AskMeCompanionUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AskMeCompanionUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		645EA4893079B28F00D05722 /* AskMeCompanionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AskMeCompanionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		64F7746030A53ECB0088C8E6 /* AskMeCompanion.xctestplan */ = {isa = PBXFileReference; lastKnownFileType = text; path = AskMeCompanion.xctestplan; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -41,6 +49,11 @@
 			path = AskMeCompanion;
 			sourceTree = "<group>";
 		};
+		6416D89630C59CD800EFFEAF /* AskMeCompanionUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = AskMeCompanionUITests;
+			sourceTree = "<group>";
+		};
 		645EA48A3079B28F00D05722 /* AskMeCompanionTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = AskMeCompanionTests;
@@ -50,6 +63,11 @@
 
 /* Begin PBXFrameworksBuildPhase section */
 		000000000000000130000000 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+		6416D89230C59CD800EFFEAF /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
 			);
@@ -68,6 +86,7 @@
 				64F7746030A53ECB0088C8E6 /* AskMeCompanion.xctestplan */,
 				000000000000000000000010 /* AskMeCompanion */,
 				645EA48A3079B28F00D05722 /* AskMeCompanionTests */,
+				6416D89630C59CD800EFFEAF /* AskMeCompanionUITests */,
 				000000000000000000000020 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -77,6 +96,7 @@
 			children = (
 				000000000000000000000120 /* AskMeCompanion.app */,
 				645EA4893079B28F00D05722 /* AskMeCompanionTests.xctest */,
+				6416D89530C59CD800EFFEAF /* AskMeCompanionUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -101,6 +121,27 @@
 			productName = MyApp;
 			productReference = 000000000000000000000120 /* AskMeCompanion.app */;
 			productType = "com.apple.product-type.application";
+		};
+		6416D89430C59CD800EFFEAF /* AskMeCompanionUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6416D89B30C59CD800EFFEAF /* Build configuration list for PBXNativeTarget "AskMeCompanionUITests" */;
+			buildPhases = (
+				6416D89130C59CD800EFFEAF /* Sources */,
+				6416D89230C59CD800EFFEAF /* Frameworks */,
+				6416D89330C59CD800EFFEAF /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				6416D89D30C5A04800EFFEAF /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				6416D89630C59CD800EFFEAF /* AskMeCompanionUITests */,
+			);
+			name = AskMeCompanionUITests;
+			productName = AskMeCompanionUITests;
+			productReference = 6416D89530C59CD800EFFEAF /* AskMeCompanionUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 		645EA4883079B28F00D05722 /* AskMeCompanionTests */ = {
 			isa = PBXNativeTarget;
@@ -136,6 +177,10 @@
 					000000000000000100000000 = {
 						CreatedOnToolsVersion = 26.3;
 					};
+					6416D89430C59CD800EFFEAF = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 000000000000000100000000;
+					};
 					645EA4883079B28F00D05722 = {
 						CreatedOnToolsVersion = 27.0;
 						TestTargetID = 000000000000000100000000;
@@ -158,12 +203,18 @@
 			targets = (
 				000000000000000100000000 /* AskMeCompanion */,
 				645EA4883079B28F00D05722 /* AskMeCompanionTests */,
+				6416D89430C59CD800EFFEAF /* AskMeCompanionUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		000000000000000140000000 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		6416D89330C59CD800EFFEAF /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
 			);
@@ -181,6 +232,11 @@
 			files = (
 			);
 		};
+		6416D89130C59CD800EFFEAF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
 		645EA4853079B28F00D05722 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			files = (
@@ -189,6 +245,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		6416D89D30C5A04800EFFEAF /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 000000000000000100000000 /* AskMeCompanion */;
+			targetProxy = 6416D89C30C5A04800EFFEAF /* PBXContainerItemProxy */;
+		};
 		64F7746230A53F8E0088C8E6 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 000000000000000100000000 /* AskMeCompanion */;
@@ -342,6 +403,7 @@
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AskMeCompanion/Info.plist;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Ask Me Companion uses the camera only when the resident chooses to ask what an object is. The image is analyzed on this device and is not saved.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Ask Me Companion uses the microphone only while you choose to ask a question aloud.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Ask Me Companion converts your spoken question to text so it can check confirmed information.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -385,6 +447,7 @@
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AskMeCompanion/Info.plist;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Ask Me Companion uses the camera only when the resident chooses to ask what an object is. The image is analyzed on this device and is not saved.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Ask Me Companion uses the microphone only while you choose to ask a question aloud.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Ask Me Companion converts your spoken question to text so it can check confirmed information.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -415,11 +478,62 @@
 			};
 			name = Release;
 		};
+		6416D89930C59CD800EFFEAF /* Debug configuration for PBXNativeTarget "AskMeCompanionUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = CMBM2PFTNL;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.6;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.yourcompany.AskMeCompanionUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = AskMeCompanion;
+				XROS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Debug;
+		};
+		6416D89A30C59CD800EFFEAF /* Release configuration for PBXNativeTarget "AskMeCompanionUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = CMBM2PFTNL;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.6;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.yourcompany.AskMeCompanionUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = AskMeCompanion;
+				XROS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Release;
+		};
 		645EA48E3079B28F00D05722 /* Debug configuration for PBXNativeTarget "AskMeCompanionTests" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = CMBM2PFTNL;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.6;
@@ -449,6 +563,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = CMBM2PFTNL;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.6;
@@ -489,6 +604,14 @@
 			buildConfigurations = (
 				000000000000000111000000 /* Debug configuration for PBXNativeTarget "AskMeCompanion" */,
 				000000000000000112000000 /* Release configuration for PBXNativeTarget "AskMeCompanion" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		6416D89B30C59CD800EFFEAF /* Build configuration list for PBXNativeTarget "AskMeCompanionUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6416D89930C59CD800EFFEAF /* Debug configuration for PBXNativeTarget "AskMeCompanionUITests" */,
+				6416D89A30C59CD800EFFEAF /* Release configuration for PBXNativeTarget "AskMeCompanionUITests" */,
 			);
 			defaultConfigurationName = Release;
 		};

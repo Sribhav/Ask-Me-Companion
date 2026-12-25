@@ -150,6 +150,11 @@ with days as (
     'caregiver',
     format('maggie-weekly-routine:%s:%s', local_date, slot)
   from routine
+  where exists (
+    select 1
+    from public.residents
+    where id = '00000000-0000-0000-0000-000000000001'::uuid
+  )
   on conflict (id) do update set
     starts_at = excluded.starts_at,
     ends_at = excluded.ends_at,
@@ -189,4 +194,3 @@ on conflict (id) do update set
   revoked_at = null,
   revoked_by = null,
   revocation_reason = null;
-

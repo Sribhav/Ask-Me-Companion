@@ -31,6 +31,11 @@ enum FactType: String, Codable, CaseIterable, Identifiable {
     case visit
     case call
     case medication
+    case appointment
+    case personalItem
+    case sleep
+    case dailyCare
+    case personLocation
     case currentLocation
     case staffStatus
 
@@ -43,6 +48,11 @@ enum FactType: String, Codable, CaseIterable, Identifiable {
         case .visit: "Visit"
         case .call: "Call"
         case .medication: "Medication"
+        case .appointment: "Appointment"
+        case .personalItem: "Personal item"
+        case .sleep: "Sleep"
+        case .dailyCare: "Daily care"
+        case .personLocation: "Person location"
         case .currentLocation: "Current location"
         case .staffStatus: "Staff status"
         }
@@ -55,6 +65,11 @@ enum FactType: String, Codable, CaseIterable, Identifiable {
         case .visit: "person.2.fill"
         case .call: "video.fill"
         case .medication: "pills.fill"
+        case .appointment: "calendar.badge.clock"
+        case .personalItem: "eyeglasses"
+        case .sleep: "bed.double.fill"
+        case .dailyCare: "figure.dress.line.vertical.figure"
+        case .personLocation: "person.crop.circle.badge.questionmark"
         case .currentLocation: "location.fill"
         case .staffStatus: "person.crop.circle.badge.checkmark"
         }
@@ -93,6 +108,8 @@ struct CareFact: Identifiable, Codable, Equatable {
     var validUntil: Date
     var isResidentVisible: Bool
     var wasCompleted: Bool
+    var actualOccurrenceAt: Date? = nil
+    var completedAt: Date? = nil
     var revision: Int = 1
     var correctionOfEventID: UUID?
 
@@ -134,6 +151,7 @@ struct ResidentVisibleEvent: Identifiable, Codable, Equatable {
     let confirmedBy: String
     let confirmedAt: Date
     let isCurrent: Bool
+    let wasCompleted: Bool
 }
 
 typealias TimelineItem = ResidentVisibleEvent
@@ -213,6 +231,14 @@ enum HelpRequestLifecycle: String, Codable, CaseIterable {
     case transferred
     case closed
     case failed
+}
+
+struct CaregiverShift: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let residentID: UUID
+    let caregiverDisplayName: String
+    let startsAt: Date
+    let endsAt: Date
 }
 
 struct HelpRecipient: Identifiable, Codable, Equatable {
@@ -406,6 +432,42 @@ enum EventPhotoUploadError: Error, Equatable {
     case invalidPhoto
     case unauthorized
     case unavailable
+}
+
+struct ImageClassificationCandidate: Equatable, Sendable {
+    let identifier: String
+    let confidence: Float
+}
+
+enum ImageQuestionPolicyResult: Equatable, Sendable {
+    case identified(String)
+    case needsHuman(String)
+}
+
+enum ImageQuestionPolicy {
+    static let minimumConfidence: Float = 0.85
+
+    static func evaluate(_ candidates: [ImageClassificationCandidate]) -> ImageQuestionPolicyResult {
+        guard let best = candidates.max(by: { $0.confidence < $1.confidence }),
+              best.confidence >= minimumConfidence else {
+            return .needsHuman("I’m not sure what this is. I can ask a caregiver to look with you.")
+        }
+
+        let identifier = best.identifier.lowercased()
+        let sensitiveTerms = [
+            "person", "people", "human", "face", "child", "man", "woman",
+            "medicine", "medication", "pill", "tablet", "syringe", "wound", "injury"
+        ]
+        guard !sensitiveTerms.contains(where: identifier.contains) else {
+            return .needsHuman("I can’t safely identify a person, medicine, or health concern from a picture. I can ask a caregiver to help.")
+        }
+
+        let label = best.identifier
+            .split(separator: ",", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? best.identifier
+        return .identified(label)
+    }
 }
 
 struct CareFactDraft: Equatable {

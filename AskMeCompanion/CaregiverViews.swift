@@ -93,6 +93,7 @@ private struct CaregiverDashboard: View {
                 residentName: model.selectedAccessGrant?.residentDisplayName ?? "No resident selected",
                 role: model.selectedAccessGrant?.relationship.rawValue.replacingOccurrences(of: "_", with: " ").capitalized ?? "Caregiver",
                 liveStatus: model.caregiverLiveStatus,
+                showsNotificationControls: model.arePushNotificationsEnabled,
                 notificationState: model.notificationRegistrationState,
                 isAvailable: Binding(
                     get: { model.isCaregiverAvailable },
@@ -120,6 +121,7 @@ private struct CareTeamConsoleHeader: View {
     let residentName: String
     let role: String
     let liveStatus: AppModel.CaregiverLiveStatus
+    let showsNotificationControls: Bool
     let notificationState: AppModel.NotificationRegistrationState
     @Binding var isAvailable: Bool
     let onEnableNotifications: () -> Void
@@ -141,14 +143,16 @@ private struct CareTeamConsoleHeader: View {
                         .foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer()
-                Button(action: onEnableNotifications) {
-                    Label(notificationLabel, systemImage: notificationSymbol)
-                        .font(.caption.weight(.semibold))
+                if showsNotificationControls {
+                    Button(action: onEnableNotifications) {
+                        Label(notificationLabel, systemImage: notificationSymbol)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .disabled(notificationState == .requesting || notificationState == .registered)
+                    .accessibilityHint("Allows this device to receive caregiver help alerts")
                 }
-                .buttonStyle(.bordered)
-                .tint(.white)
-                .disabled(notificationState == .requesting || notificationState == .registered)
-                .accessibilityHint("Allows this device to receive caregiver help alerts")
                 Toggle("Available", isOn: $isAvailable)
                     .labelsHidden()
                     .accessibilityLabel("Available for new help requests")
@@ -270,6 +274,91 @@ private struct CaregiverTabView: View {
                     NavigationStack { AccessManagementView(model: model) }
                 }
             }
+            if capabilities.contains(.viewTimeline) {
+                Tab("Shifts", systemImage: "person.2.fill") {
+                    NavigationStack {
+                        ShiftScheduleView(shifts: model.upcomingShifts)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ShiftScheduleView: View {
+    let shifts: [CaregiverShift]
+
+    var body: some View {
+        Group {
+            if let nextShift = shifts.first {
+                let sectionTitle: LocalizedStringResource = nextShift.startsAt <= Date() ? "Current shift" : "Next shift"
+                List {
+                    Section(sectionTitle) {
+                        NextShiftCard(
+                            caregiverName: nextShift.caregiverDisplayName,
+                            start: nextShift.startsAt,
+                            end: nextShift.endsAt
+                        )
+                    }
+
+                    if shifts.count > 1 {
+                        Section("Later shifts") {
+                            ForEach(shifts.dropFirst()) { shift in
+                                ShiftRow(
+                                    caregiverName: shift.caregiverDisplayName,
+                                    start: shift.startsAt,
+                                    end: shift.endsAt
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView(
+                    "No upcoming shift",
+                    systemImage: "person.2.fill",
+                    description: Text("Scheduled caregiver coverage will appear here.")
+                )
+            }
+        }
+        .navigationTitle("Shift coverage")
+    }
+}
+
+private struct NextShiftCard: View {
+    let caregiverName: String
+    let start: Date
+    let end: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(caregiverName, systemImage: "person.crop.circle.badge.checkmark")
+                .font(.title3.weight(.semibold))
+
+            LabeledContent("Starts") {
+                Text(start, format: .dateTime.weekday().month().day().hour().minute())
+            }
+            LabeledContent("Ends") {
+                Text(end, format: .dateTime.weekday().month().day().hour().minute())
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+private struct ShiftRow: View {
+    let caregiverName: String
+    let start: Date
+    let end: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(caregiverName)
+                .font(.headline)
+            Text(start, format: .dateTime.weekday().month().day().hour().minute())
+            Text("Until \(end, format: .dateTime.hour().minute())")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -539,6 +628,7 @@ private struct AccessManagementView: View {
     @State private var email = ""
     @State private var relationship: AccessRelationship = .family
     @State private var showingPhotoConsentConfirmation = false
+    @State private var showingImageQuestionConsentConfirmation = false
 
     private var capabilities: Set<ResidentCapability> {
         switch relationship {
@@ -575,6 +665,30 @@ private struct AccessManagementView: View {
 
                     if model.photoConsentState == .failed {
                         Text("The photo permission could not be updated. Please try again.")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+
+            if model.canAdministerImageQuestionConsent {
+                Section("Image-question permission") {
+                    LabeledContent("AI image questions") {
+                        Text(model.isImageQuestionConsentEnabled ? "Authorized" : "Not authorized")
+                            .foregroundStyle(model.isImageQuestionConsentEnabled ? .green : .secondary)
+                    }
+
+                    Text("This permission is separate from event photos. Image capture remains unavailable until the image-identification feature and its safety review are complete.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Button(model.isImageQuestionConsentEnabled ? "Revoke image-question permission" : "Authorize image questions") {
+                        showingImageQuestionConsentConfirmation = true
+                    }
+                    .disabled(model.imageQuestionConsentState == .saving || model.imageQuestionConsentState == .loading)
+
+                    if model.imageQuestionConsentState == .failed {
+                        Text("The image-question permission could not be updated. Please try again.")
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -657,6 +771,22 @@ private struct AccessManagementView: View {
                 model.isPhotoConsentEnabled
                     ? "This stops new uploads and revokes active photo authorizations."
                     : "Confirm that the resident or their authorized representative agreed to event photo uploads."
+            )
+        }
+        .confirmationDialog(
+            model.isImageQuestionConsentEnabled ? "Revoke image-question permission?" : "Authorize AI image questions?",
+            isPresented: $showingImageQuestionConsentConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(model.isImageQuestionConsentEnabled ? "Revoke permission" : "Authorize image questions") {
+                model.setImageQuestionConsentEnabled(!model.isImageQuestionConsentEnabled)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                model.isImageQuestionConsentEnabled
+                    ? "This revokes permission for future image-question processing and any active authorizations for that purpose."
+                    : "Confirm that the resident or authorized representative agreed to images being processed specifically to answer resident questions."
             )
         }
     }
@@ -1013,6 +1143,14 @@ private struct CompletionConfirmationView: View {
     @Bindable var model: AppModel
     let fact: CareFact
     @Environment(\.dismiss) private var dismiss
+    @State private var usesActualOccurrenceTime = false
+    @State private var actualOccurrenceAt: Date
+
+    init(model: AppModel, fact: CareFact) {
+        self.model = model
+        self.fact = fact
+        _actualOccurrenceAt = State(initialValue: min(fact.start, Date()))
+    }
 
     var body: some View {
         NavigationStack {
@@ -1025,8 +1163,26 @@ private struct CompletionConfirmationView: View {
                     LabeledContent("Current revision", value: fact.revision.formatted())
                 }
                 Section {
-                    Text("Marking this complete adds it to Today So Far and allows past-tense questions to use this confirmed record.")
+                    Text("Marking this complete changes its Today status from Planned to Completed and allows past-tense questions to use this confirmed record.")
                         .foregroundStyle(.secondary)
+                }
+                Section("When it happened") {
+                    Toggle("Use a different actual time", isOn: $usesActualOccurrenceTime)
+                    if usesActualOccurrenceTime {
+                        DatePicker(
+                            "Actual time",
+                            selection: $actualOccurrenceAt,
+                            in: ...Date(),
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        Text("Use the time the event actually happened, not the time it was documented.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("The scheduled time will be used as the occurrence time. The documentation time is stored separately.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if model.eventLifecycleState == .conflict {
                     Label("This event changed. Close this screen and review the latest version.", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
@@ -1043,7 +1199,12 @@ private struct CompletionConfirmationView: View {
                         .disabled(model.eventLifecycleState == .updating)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Mark complete") { model.complete(fact) }
+                    Button("Mark complete") {
+                        model.complete(
+                            fact,
+                            actualOccurrenceAt: usesActualOccurrenceTime ? actualOccurrenceAt : nil
+                        )
+                    }
                         .disabled(
                             model.eventLifecycleState == .updating
                                 || model.eventLifecycleState == .conflict

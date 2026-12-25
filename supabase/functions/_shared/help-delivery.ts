@@ -148,13 +148,25 @@ async function ensureRecipients(supabaseAdmin: SupabaseAdmin, request: HelpReque
     .eq("status", "active")
     .is("revoked_at", null)
   if (grantError) throw grantError
-  const eligible = (grants ?? []).filter((grant: any) =>
+  const eligibleGrants = (grants ?? []).filter((grant: any) =>
     grant.access_role !== "resident_device" &&
     grant.capabilities?.includes("manage_help_requests") &&
     grant.accepted_at !== null &&
     grant.suspended_at === null &&
     (grant.expires_at === null || grant.expires_at > now)
   )
+  // A person may temporarily have overlapping grants while being promoted
+  // (for example caregiver -> administrator). Route to the person, not to
+  // each grant, or a batched upsert will contain the same conflict key twice.
+  const rolePriority: Record<string, number> = { family: 0, caregiver: 1, admin: 2 }
+  const eligibleByUser = new Map<string, any>()
+  for (const grant of eligibleGrants) {
+    const existing = eligibleByUser.get(grant.user_id)
+    if (!existing || (rolePriority[grant.access_role] ?? 0) > (rolePriority[existing.access_role] ?? 0)) {
+      eligibleByUser.set(grant.user_id, grant)
+    }
+  }
+  const eligible = [...eligibleByUser.values()]
   if (!eligible.length) return []
 
   const { data: availability, error: availabilityError } = await supabaseAdmin

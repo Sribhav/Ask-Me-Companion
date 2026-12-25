@@ -7,7 +7,7 @@ The project is deliberately split into two experiences:
 - **Resident mode** is calming, voice-first, and contains no internal decision trace.
 - **Caregiver mode** manages fictional facts, confirmations, help requests, and audit activity.
 
-Only fictional data should be used until remote authentication, authorization policies, consent, retention, and notification delivery are implemented and verified.
+Use only fictional or explicitly approved development data. Remote authentication, role-scoped authorization, resident-device registration, consent controls, and durable in-app handoff are implemented, but production retention, backup, incident-response, APNs certification, and supervised-pilot gates remain open.
 
 ## Current status
 
@@ -24,15 +24,20 @@ The app currently provides:
 - Swift Testing coverage for confirmation, escalation, idempotency, timeline filtering, and decision auditing.
 - Async service contracts ready for a remote implementation.
 - Environment-based local, development, staging, and production configuration validation.
-- Keychain-backed protected credential storage for future authenticated sessions.
+- Keychain-backed protected credential storage for authenticated sessions.
 - An authenticated-session codec and storage abstraction that routes production credentials through Keychain.
 - On-device-only Apple speech recognition, with hosted voice providers scaffolded behind a secure session-broker contract.
 - A hosted Supabase caregiver inbox with live handoff updates, availability-aware routing, bounded retries, staffed fallback, transfer history, caregiver actions, and notification-attempt records.
 - Caregiver notification-endpoint registration and APNs provider code, with provider state kept separate from caregiver acknowledgement.
+- Supabase Auth sign-in, Keychain session persistence, resident-device registration, administrator-managed access grants, and capability-scoped caregiver actions.
+- Administrator-controlled, separately revocable consent for caregiver event-photo uploads and resident image-identification questions.
+- Consent-checked caregiver event-photo upload to private Supabase Storage.
+- An opt-in resident camera flow for “What is this?” that classifies on-device, keeps the captured image in memory, and falls back to a caregiver for people, medicine, health-related content, uncertainty, or processing failure.
+- Deterministic resident support for meal, medication, call, hydration, symptom, wake-time, location, date/time, schedule, visit, activity, appointment, personal-item, sleep-observation, daily-care, and image questions.
 
 `LocalCompanionService` remains available for offline demos and tests. Configured development, staging, and production environments use `SupabaseCompanionService` for the hosted workflow.
 
-### Milestone 6 status (November 25, 2026)
+### Milestone 6 status (December 4, 2026)
 
 The resident-on-physical-iPhone/caregiver-on-simulator cross-device happy path has been manually verified. Help handoff and resident-visible status changes behaved as expected.
 
@@ -40,7 +45,7 @@ Milestone 6 is not yet complete. The remaining production gates are:
 
 - Activate and verify the external one-minute retry Cron job.
 - Enable the Apple Push Notifications capability and configure APNs credentials.
-- Record hosted verification of provider rejection, retry exhaustion, staffed fallback, transfer-history preservation, and unauthorized-access denial.
+- Complete and record the remaining hosted provider-rejection, retry-exhaustion, staffed-fallback, transfer-history, and unauthorized-access production gates.
 - Run the complete Maggie-to-Erica flow with APNs enabled on physical devices.
 
 ## Resident experience
@@ -65,14 +70,15 @@ SwiftUI resident/caregiver views
           AppModel
              |
       CompanionService
-             |
-   LocalCompanionService
-             |
-   SwiftData / local SQLite
-             |
- ResidentRecord, EventRecord, ConfirmationRecord,
- DecisionRecord, DecisionCheckRecord, HelpRequestRecord,
- and AuditRecord
+        /           \
+LocalCompanionService   SupabaseCompanionService
+        |                    |
+SwiftData / SQLite      URLSession + Keychain
+                             |
+                 Supabase Auth, Edge Functions,
+                 PostgREST, Realtime, and Storage
+                             |
+                 PostgreSQL + RLS + audit records
 ```
 
 ### UI and state ownership
@@ -156,6 +162,8 @@ The resident UI does not interpret “sent” as “seen.”
 | `CompanionModels.swift` | View-safe contracts and enums |
 | `PersistenceModels.swift` | SwiftData database entities |
 | `CompanionService.swift` | Local repository, verification rules, seeds, and audit writes |
+| `SupabaseCompanionService.swift` | Authenticated hosted service, Edge Function/PostgREST calls, Realtime updates, access administration, consent, and photo upload |
+| `ImageQuestionAnalyzer.swift` | On-device, safety-filtered image identification |
 | `supabase/` | Canonical migrations, fictional seed data, local configuration, and pgTAP RLS tests |
 | `supabase-schema.sql` | Legacy prototype reference; do not deploy |
 | `AskMeCompanionTests.swift` | Backend behavior tests |
@@ -188,7 +196,19 @@ production
 
 Remote environments also require `SUPABASE_URL` and `SUPABASE_ANON_KEY`. These may instead be supplied by generated Info.plist build settings named `AskMeServiceEnvironment`, `SupabaseURL`, and `SupabaseAnonKey`. Do not commit real values to source control.
 
-Milestone 1 validates remote configuration but intentionally displays a configuration message rather than creating a remote service. `SupabaseCompanionService` is introduced in Milestone 4, after the identity, RLS, and server-owned API work is complete.
+### Notification delivery configuration
+
+The default notification delivery mode is `inAppOnly`. Caregiver help requests continue to appear through the durable inbox and Supabase Realtime updates, but the app does not request notification permission or register with APNs.
+
+APNs remains implemented but is opt-in until the required Apple signing and provider credentials are available. Enable it only in an appropriately configured environment with:
+
+```text
+ASKME_NOTIFICATION_DELIVERY=apns
+```
+
+The equivalent Info.plist key is `AskMeNotificationDelivery`. Supported values are `inAppOnly` and `apns`. Provider acceptance remains separate from caregiver acknowledgement.
+
+Remote environments construct `SupabaseCompanionService`. The service signs in through Supabase Auth, stores the refreshable session in Keychain, calls the server-owned resident functions, uses PostgREST for authorized caregiver operations, and subscribes to caregiver changes through Supabase Realtime.
 
 ### Voice configuration
 
@@ -220,7 +240,11 @@ The Swift Testing target covers:
 - Local and remote environment configuration validation.
 - Authenticated-session storage and removal through the credential-store contract.
 
-Use Xcode's `AskMeCompanionTests` scheme with an iOS simulator destination to run the suite. The current suite contains 18 tests, including three speech-endpoint timing tests and hosted voice configuration checks.
+Use Xcode's `AskMeCompanion` scheme and test plan with an iOS simulator destination to run the suite. The active plan contains 84 tests: 81 Swift tests plus three XCUIAutomation critical paths for a resident confirmed answer, the Today timeline, and caregiver navigation to the Shift coverage tab. The Swift tests include speech-endpoint timing, hosted voice configuration, failure mapping, notification-delivery configuration, deterministic Supabase contract fixtures for Auth, Edge Functions, PostgREST, RPCs, legacy timestamps and statuses, expired sessions, malformed responses, fault injection for offline cached snapshots, timeouts, database outages, repeated help actions, background interruption, and deterministic resident-question safety coverage.
+
+The UI-test target builds and is discovered by Xcode. On December 6, 2026, execution remained blocked by the existing simulator test-runner hang on both iPhone 18 Pro and iPhone 17 destinations; the runs were stopped after bounded waits. Treat these tests as implemented but not yet execution-verified until the runner issue is eliminated.
+
+The hosted decision-rule suite contains 22 tests. Hydration requests use a caregiver safety fallback, and next-event questions select the earliest safe confirmed future event. Both paths were deployed and verified with Maggie's hosted development account on December 2, 2026.
 
 Manual Milestone 6 verification completed on November 25, 2026: the resident app ran on a physical iPhone while the caregiver app ran in the simulator, and the cross-device handoff behavior and resident-visible status updates worked as expected. This verifies the happy path, but does not replace the remaining APNs, failure/retry, fallback, transfer-history, and authorization gates.
 
@@ -236,7 +260,7 @@ supabase db reset
 supabase test db
 ```
 
-After the local migration and 50 RLS assertions pass, link and deploy to a disposable development Supabase project:
+After the local migration and 98 database assertions pass, link and deploy to a disposable development Supabase project:
 
 ```sh
 supabase login
@@ -247,148 +271,86 @@ supabase db push
 
 Keep migrations in version control. Put fictional inserts in `supabase/seed.sql`, not in the schema migration.
 
+### Bootstrapping the first administrator
+
+Create the administrator as a Supabase Auth user first. Then, from a trusted service-role process or the Supabase SQL editor, call the service-role-only bootstrap function once for that resident:
+
+```sql
+select public.bootstrap_first_resident_administrator(
+    'RESIDENT_UUID',
+    'AUTH_USER_UUID',
+    'Administrator display name'
+);
+```
+
+The function refuses to run when an active administrator already exists. After bootstrap, use the in-app invitation workflow to add or replace administrators. Never expose this function or the `service_role` key to the iOS app.
+
+Event-photo permission and AI image-question permission are separate consent records. An administrator must record each permission independently. When image-question permission is active, the resident can explicitly open the camera and ask “What is this?” Vision classification runs on-device; the captured image is held only in memory and is not uploaded or saved. Only high-confidence, non-sensitive object labels are presented. People, medicine, health-related labels, uncertainty, and processing failures use the caregiver fallback.
+
 ### Security gate
 
 The canonical migration now includes the identity/access model, least-privilege table grants, 23 RLS policies, a caregiver-only raw event path, and a column-limited `resident_visible_events` view. Resident-device access requires both an active access grant and an active device registration. Revoked, expired, suspended, lost, unrelated, and wrong-role identities are denied by the policy model.
 
-Before the iOS app reads hosted data:
+To reproduce the hosted security gate in a new environment:
 
-1. Run all 50 pgTAP allow-and-deny assertions with `supabase test db`.
+1. Run all 98 pgTAP allow-and-deny assertions with `supabase test db`.
 2. Apply the migration only to a disposable development project first.
 3. Provision real Supabase Auth identities and device registrations through a trusted administrative process.
-4. Build the server-owned snapshot, answer, and help-request functions from Milestone 3.
-5. Perform an application-level security test using the same publishable-key client that the iOS app will use.
+4. Deploy the repository's server-owned snapshot, answer, and help-request Edge Functions.
+5. Perform application-level allow-and-deny tests using the same publishable-key client that the iOS app uses.
 
 Never embed the database password, secret key, or `service_role` key in the app. The app may use the project's publishable key only when RLS policies correctly protect every exposed table.
 
 ## Connecting the iOS app to Supabase
 
-### 1. Add the Swift package
+The hosted client is already implemented in `SupabaseCompanionService`; the project does not depend on `supabase-swift`. It uses `URLSession` for Supabase Auth, Edge Functions, PostgREST, Storage, and the Realtime WebSocket connection.
 
-In Xcode, add:
+### Configure and authenticate
 
-```text
-https://github.com/supabase/supabase-swift
-```
+1. Set `ASKME_SERVICE_ENVIRONMENT` to `development`, `staging`, or `production`.
+2. Supply `SUPABASE_URL` and `SUPABASE_ANON_KEY` through the scheme or generated Info.plist settings. Never commit the values.
+3. Sign in with a provisioned Supabase Auth account. The access and refresh tokens are stored in Keychain and refreshed by the hosted service.
+4. For resident mode, use an account with an active `resident_device` access grant and active device registration. Caregiver and administrator accounts require an active, accepted, unexpired resident access grant with the capability needed for each action.
 
-Add the `Supabase` product to the application target.
+The publishable key identifies the project; the signed-in user's JWT and PostgreSQL RLS authorize access. The database password, secret key, and `service_role` key must never be placed in the app.
 
-### 2. Configure the client
+### Hosted resident flow
 
-Store the project URL and publishable key in development configuration values rather than source control. Construct one shared client:
+Resident views never query tables or make trust decisions directly. `SupabaseCompanionService` calls these authenticated Edge Functions:
 
-```swift
-import Foundation
-import Supabase
+- `get-resident-snapshot`
+- `ask-resident-question`
+- `create-help-request`
+- `get-help-request-status`
 
-struct SupabaseConfiguration {
-    let projectURL: URL
-    let publishableKey: String
-}
+The server applies resident scope, confirmation, freshness, visibility, conflict, and authorization rules, persists the decision trail, and returns resident-safe DTOs without staff-only checks or reasons. The last verified snapshot is cached locally with its `dataAsOf` value; an offline cache is marked stale and cannot turn an unverified draft into a confirmed answer.
 
-func makeSupabaseClient(configuration: SupabaseConfiguration) -> SupabaseClient {
-    SupabaseClient(
-        supabaseURL: configuration.projectURL,
-        supabaseKey: configuration.publishableKey
-    )
-}
-```
+### Hosted caregiver flow
 
-A publishable key identifies the project; authorization still comes from the signed-in user's JWT and PostgreSQL RLS.
+The caregiver experience uses capability-scoped PostgREST operations and Realtime updates for facts, confirmations, help requests, acknowledgement, response, transfer history, delivery attempts, access grants, and consent. The durable inbox remains the source of truth even when APNs is disabled.
 
-### 3. Add Supabase DTOs
+An administrator can independently enable or revoke:
 
-Remote DTO property names must match the PostgreSQL response, either through snake-case properties or explicit `CodingKeys`:
+- Event-photo upload consent. The server checks active consent again before storing a caregiver-selected image in private Supabase Storage.
+- Resident image-question consent. The resident must explicitly open the camera; classification runs on-device and the captured image is not uploaded or saved.
 
-```swift
-struct SupabaseEventDTO: Decodable, Sendable {
-    let id: UUID
-    let residentID: UUID
-    let eventType: String
-    let startsAt: Date
-    let endsAt: Date
-    let residentSummary: String
-    let residentDetail: String?
-    let location: String?
-    let state: String
-    let validUntil: Date
-    let residentVisible: Bool
-    let completed: Bool
+The first administrator must still be bootstrapped from a trusted service-role environment as described above. All later access administration occurs through authenticated, capability-checked application paths.
 
-    enum CodingKeys: String, CodingKey {
-        case id
-        case residentID = "resident_id"
-        case eventType = "event_type"
-        case startsAt = "starts_at"
-        case endsAt = "ends_at"
-        case residentSummary = "resident_summary"
-        case residentDetail = "resident_detail"
-        case location
-        case state
-        case validUntil = "valid_until"
-        case residentVisible = "resident_visible"
-        case completed
-    }
-}
-```
-
-### 4. Implement a remote repository
-
-Do not query Supabase directly from a SwiftUI view. Add a `SupabaseCompanionService` conforming to `CompanionService`, or split the current service into repository and decision-service protocols.
-
-A basic authenticated event read looks like:
-
-```swift
-let events: [SupabaseEventDTO] = try await client
-    .from("events")
-    .select()
-    .eq("resident_id", value: residentID)
-    .eq("resident_visible", value: true)
-    .order("starts_at")
-    .execute()
-    .value
-```
-
-`CompanionService` uses `async throws` for both local and future remote implementations. `AppModel` starts these operations from main-actor tasks so SwiftUI state remains isolated to the main actor.
-
-### 5. Keep verification server-side
-
-The final production flow should not download all events and decide what is trustworthy on the phone. Expose authenticated database functions or Supabase Edge Functions for:
-
-- `get_resident_snapshot`
-- `ask_question`
-- `create_help_request`
-- `get_help_request_status`
-
-Those functions should execute the same confirmation, freshness, visibility, conflict, and authorization checks currently implemented locally. The resident response should exclude `decision_checks` and staff-only reason details.
-
-### 6. Use SwiftData as an offline cache
-
-Once remote access exists:
-
-1. Fetch a verified snapshot or answer from the server.
-2. Decode the response into Supabase DTOs.
-3. Map DTOs into the existing resident-safe models.
-4. Cache the last verified snapshot in SwiftData.
-5. Display its `dataAsOf` time when offline.
-6. Never promote an unverified cached draft into a confirmed answer.
-
-A practical dependency setup is:
+### Service selection
 
 ```text
 Development previews/tests -> LocalCompanionService(inMemory: true)
-Offline/demo app          -> LocalCompanionService()
-Connected staging app     -> SupabaseCompanionService + SwiftData cache
+Offline demo               -> LocalCompanionService()
+Connected environments     -> SupabaseCompanionService + verified snapshot cache
 ```
 
-## Deferred production work
+## Remaining production work
 
-- Authentication and resident-device provisioning.
-- Tested RLS policies and Data API grants.
-- Server-side answer and handoff functions.
-- APNs or another notification provider.
-- Recipient acknowledgement and staffed fallback queues.
-- Consent, retention, backup, and incident-response policies.
-- Live location and ETA.
+- Activate and verify the external one-minute retry Cron job.
+- Join/configure the paid Apple Developer path, enable the APNs capability, install provider credentials, and run physical-device delivery tests.
+- Complete the hosted provider-rejection, retry-exhaustion, staffed-fallback, transfer-history, and unauthorized-access production evidence matrix.
+- Complete formal Dynamic Type, VoiceOver, and sufficient-contrast audits plus UI/integration automation across resident flows.
+- Complete security review, retention rules, backup/restore rehearsal, incident-response procedures, and supervised-pilot approval.
+- Live location and ETA; current person-location answers intentionally report only the latest authorized update and its timestamp.
 - Ambient/background listening.
 - Medical interpretation or emergency triage.

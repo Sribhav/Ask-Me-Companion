@@ -28,6 +28,13 @@
         "identifier" : "645EA4883079B28F00D05722",
         "name" : "AskMeCompanionTests"
       }
+    },
+    {
+      "target" : {
+        "containerPath" : "container:AskMeCompanion.xcodeproj",
+        "identifier" : "6416D89430C59CD800EFFEAF",
+        "name" : "AskMeCompanionUITests"
+      }
     }
   ],
   "version" : 1

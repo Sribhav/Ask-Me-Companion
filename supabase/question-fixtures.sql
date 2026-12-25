@@ -5,7 +5,7 @@
 insert into public.events (
   id, resident_id, event_type, starts_at, ends_at, timezone_identifier,
   resident_summary, resident_detail, location, state, valid_until,
-  resident_visible, completed, revision, provenance_type
+  resident_visible, completed, completed_at, revision, provenance_type
 )
 values
 (
@@ -15,7 +15,7 @@ values
   'America/New_York', 'You had dinner at 6:15 PM in the dining room.',
   'You had soup and a sandwich.', 'Dining room', 'confirmed',
   (date_trunc('day', now() at time zone 'America/New_York') + interval '1 day') at time zone 'America/New_York',
-  true, true, 1, 'caregiver'
+  true, true, now(), 1, 'caregiver'
 ),
 (
   '20000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000001', 'activity',
@@ -24,7 +24,7 @@ values
   'America/New_York', 'You woke up at 7:20 AM.', 'That was close to your usual time.',
   null, 'confirmed',
   (date_trunc('day', now() at time zone 'America/New_York') + interval '1 day') at time zone 'America/New_York',
-  true, true, 1, 'caregiver'
+  true, true, now(), 1, 'caregiver'
 ),
 (
   '20000000-0000-0000-0000-000000000006', '00000000-0000-0000-0000-000000000001', 'call',
@@ -33,7 +33,7 @@ values
   'America/New_York', 'Beth called today at 10:30 AM.', 'You spoke for about 15 minutes.',
   null, 'confirmed',
   (date_trunc('day', now() at time zone 'America/New_York') + interval '1 day') at time zone 'America/New_York',
-  true, true, 1, 'caregiver'
+  true, true, now(), 1, 'caregiver'
 ),
 (
   '20000000-0000-0000-0000-000000000007', '00000000-0000-0000-0000-000000000001', 'medication',
@@ -42,7 +42,7 @@ values
   'America/New_York', 'The medication record shows that your morning medicine was given at 8:05 AM.',
   'It was scheduled for 8:00 AM.', null, 'confirmed',
   (date_trunc('day', now() at time zone 'America/New_York') + interval '1 day') at time zone 'America/New_York',
-  true, true, 1, 'caregiver'
+  true, true, now(), 1, 'caregiver'
 )
 on conflict (id) do nothing;
 

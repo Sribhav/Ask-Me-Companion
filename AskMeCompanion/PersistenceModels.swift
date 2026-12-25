@@ -33,6 +33,8 @@ final class EventRecord {
     var validUntil: Date
     var isResidentVisible: Bool
     var wasCompleted: Bool
+    var actualOccurrenceAt: Date?
+    var completedAt: Date?
     var revision: Int
     var revokedAt: Date?
     var correctionOfEventID: UUID?
@@ -51,6 +53,8 @@ final class EventRecord {
         validUntil: Date,
         isResidentVisible: Bool,
         wasCompleted: Bool,
+        actualOccurrenceAt: Date? = nil,
+        completedAt: Date? = nil,
         revision: Int = 1,
         revokedAt: Date? = nil,
         correctionOfEventID: UUID? = nil
@@ -68,6 +72,8 @@ final class EventRecord {
         self.validUntil = validUntil
         self.isResidentVisible = isResidentVisible
         self.wasCompleted = wasCompleted
+        self.actualOccurrenceAt = actualOccurrenceAt
+        self.completedAt = completedAt
         self.revision = revision
         self.revokedAt = revokedAt
         self.correctionOfEventID = correctionOfEventID

@@ -2,6 +2,19 @@
 
 This directory contains the ordered database migration, fictional seed data, pgTAP security tests, and the first server-owned answer-service slice for Milestones 2 and 3.
 
+## Milestone 8 conversation routing
+
+The `continue-resident-conversation` Edge Function uses the server-side OpenAI key only to classify a resident turn as chat, clarification, or an allowlisted information request. It does not receive a resident ID, SQL, or direct database query from the model. Information and urgent routes are completed through the existing `ask-resident-question` service.
+
+Configure the function secrets with the Supabase CLI or Dashboard:
+
+```sh
+supabase secrets set OPENAI_API_KEY='your-key'
+supabase secrets set OPENAI_MODEL='gpt-6-luna'
+```
+
+`OPENAI_MODEL` is optional and defaults to `gpt-6-luna`. The iOS app must not contain this key. Apple on-device speech recognition and synthesis remain the default audio path; the conversation model is text-only to keep pilot cost and latency controlled.
+
 The policy suite contains 90 allow-and-deny assertions, including resident-device, caregiver, family, administrator, revoked, expired, unrelated, invitation lifecycle, account deactivation, notification endpoint privacy, targeted help-request transfer, private event-photo storage, and server-owned-record boundaries.
 
 The suite is designed to run against either local Supabase with `supabase test db --local` or the explicitly linked development project with `supabase test db --linked`. It assumes the `postgres` role only for test fixture setup, then switches to the application roles for every policy assertion.

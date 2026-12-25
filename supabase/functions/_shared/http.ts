@@ -32,11 +32,16 @@ export async function readJSON<T>(request: Request): Promise<T> {
 }
 
 export class RequestError extends Error {
+  readonly code: string
+  readonly status: number
+
   constructor(
-    readonly code: string,
+    code: string,
     message: string,
-    readonly status: number,
+    status: number,
   ) {
     super(message)
+    this.code = code
+    this.status = status
   }
 }

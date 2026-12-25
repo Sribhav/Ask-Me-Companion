@@ -16,8 +16,38 @@
             endingColumnNumber = "9223372036854775807"
             startingLineNumber = "413"
             endingLineNumber = "413"
-            landmarkName = "saveDraft(_:)"
+            landmarkName = "ask(_:)"
             landmarkType = "7">
+            <Locations>
+               <Location
+                  uuid = "43142A65-0FE5-4FAF-899A-8310F4572204 - 14792ffdda5453f9"
+                  shouldBeEnabled = "Yes"
+                  ignoreCount = "0"
+                  continueAfterRunningActions = "No"
+                  symbolName = "(1) suspend resume partial function for AskMeCompanion.LocalCompanionService.ask(Swift.String) async throws -&gt; AskMeCompanion.ResidentAnswer"
+                  moduleName = "AskMeCompanion.debug.dylib"
+                  usesParentBreakpointCondition = "Yes"
+                  urlString = "file:///Users/sribhavsrivatsa/Documents/AskMeCompanion/AskMeCompanion/CompanionService.swift"
+                  startingColumnNumber = "9223372036854775807"
+                  endingColumnNumber = "9223372036854775807"
+                  startingLineNumber = "413"
+                  endingLineNumber = "413">
+               </Location>
+               <Location
+                  uuid = "43142A65-0FE5-4FAF-899A-8310F4572204 - 14792ffdda5453f9"
+                  shouldBeEnabled = "Yes"
+                  ignoreCount = "0"
+                  continueAfterRunningActions = "No"
+                  symbolName = "(1) suspend resume partial function for AskMeCompanion.LocalCompanionService.ask(Swift.String) async throws -&gt; AskMeCompanion.ResidentAnswer"
+                  moduleName = "AskMeCompanion.debug.dylib"
+                  usesParentBreakpointCondition = "Yes"
+                  urlString = "file:///Users/sribhavsrivatsa/Documents/AskMeCompanion/AskMeCompanion/CompanionService.swift"
+                  startingColumnNumber = "9223372036854775807"
+                  endingColumnNumber = "9223372036854775807"
+                  startingLineNumber = "413"
+                  endingLineNumber = "413">
+               </Location>
+            </Locations>
          </BreakpointContent>
       </BreakpointProxy>
       <BreakpointProxy
@@ -32,8 +62,8 @@
             endingColumnNumber = "9223372036854775807"
             startingLineNumber = "4"
             endingLineNumber = "4"
-            landmarkName = "MyApp"
-            landmarkType = "14">
+            landmarkName = "CaregiverNotificationRegistration"
+            landmarkType = "3">
          </BreakpointContent>
       </BreakpointProxy>
    </Breakpoints>

@@ -10,6 +10,11 @@ import {
 import { errorResponse, jsonResponse, readJSON, RequestError } from "../_shared/http.ts"
 
 type AskQuestionBody = { question?: string }
+type CaregiverShift = {
+  caregiver_display_name: string
+  starts_at: string
+  ends_at: string
+}
 
 export default {
   fetch: withSupabase({ auth: "user" }, async (request, context) => {
@@ -38,16 +43,35 @@ export default {
       if (residentError) throw residentError
 
       let decision: DecisionResult
-      if (intent === "location") {
+      let shift: CaregiverShift | null = null
+      if (intent === "caregiverCurrent" || intent === "caregiverNext") {
+        let query = context.supabase
+          .from("shifts")
+          .select("caregiver_display_name, starts_at, ends_at")
+          .eq("resident_id", residentID)
+
+        query = intent === "caregiverCurrent"
+          ? query.lte("starts_at", now.toISOString()).gt("ends_at", now.toISOString())
+          : query.gt("starts_at", now.toISOString())
+
+        const { data: shifts, error: shiftError } = await query
+          .order("starts_at")
+          .limit(1)
+        if (shiftError) throw shiftError
+        shift = shifts?.[0] ?? null
+        decision = shiftDecision(intent, shift !== null)
+      } else if (intent === "location") {
         decision = fixedDecision(intent, "exactMatch")
       } else if (intent === "today") {
+        decision = fixedDecision(intent, "exactMatch")
+      } else if (intent === "dateTime") {
         decision = fixedDecision(intent, "exactMatch")
       } else {
         const { data: events, error: eventError } = await context.supabaseAdmin
           .from("events")
-          .select("id, event_type, starts_at, ends_at, timezone_identifier, resident_summary, resident_detail, location, state, valid_until, resident_visible, completed, revision, revoked_at, cancelled_at")
+          .select("id, event_type, starts_at, ends_at, timezone_identifier, resident_summary, resident_detail, location, state, valid_until, resident_visible, completed, actual_occurrence_at, completed_at, revision, revoked_at, cancelled_at")
           .eq("resident_id", residentID)
-          .in("event_type", ["meal", "visit", "activity", "call", "medication"])
+          .in("event_type", ["meal", "visit", "activity", "call", "medication", "appointment", "personalItem", "sleep", "dailyCare", "personLocation"])
           .order("starts_at")
         if (eventError) throw eventError
 
@@ -67,13 +91,15 @@ export default {
         )
       }
 
-      const presentation = residentPresentation(
-        decision,
-        resident.location_summary,
-        now,
-        resident.timezone_identifier,
-        question,
-      )
+      const presentation = intent === "caregiverCurrent" || intent === "caregiverNext"
+        ? caregiverShiftPresentation(intent, shift, resident.timezone_identifier)
+        : residentPresentation(
+          decision,
+          resident.location_summary,
+          now,
+          resident.timezone_identifier,
+          question,
+        )
       const decisionID = await persistDecision(
         context.supabaseAdmin,
         residentID,
@@ -105,7 +131,7 @@ export default {
   }),
 }
 
-function fixedDecision(intent: "location" | "today", reason: DecisionReason): DecisionResult {
+function fixedDecision(intent: "location" | "today" | "dateTime", reason: DecisionReason): DecisionResult {
   return {
     intent,
     reason,
@@ -113,6 +139,49 @@ function fixedDecision(intent: "location" | "today", reason: DecisionReason): De
     matchedEventIDs: [],
     confirmation: null,
     checks: [{ type: "approvedData", result: "passed", detail: `${intent} uses resident-safe server data` }],
+  }
+}
+
+function shiftDecision(
+  intent: "caregiverCurrent" | "caregiverNext",
+  visible: boolean,
+): DecisionResult {
+  return {
+    intent,
+    reason: visible ? "exactMatch" : "noMatchingFact",
+    selectedEvent: null,
+    matchedEventIDs: [],
+    confirmation: null,
+    checks: [{
+      type: "shiftRowLevelSecurity",
+      result: visible ? "passed" : "failed",
+      detail: visible
+        ? "The caller's database role may read this shift"
+        : "No shift is visible to the caller's database role",
+    }],
+  }
+}
+
+function caregiverShiftPresentation(
+  intent: "caregiverCurrent" | "caregiverNext",
+  shift: CaregiverShift | null,
+  timezoneIdentifier: string,
+): { message: string; detail: string | null; location: string | null } {
+  if (shift) {
+    return {
+      message: intent === "caregiverCurrent"
+        ? `${shift.caregiver_display_name} is looking after you right now.`
+        : `${shift.caregiver_display_name} is looking after you next.`,
+      detail: `The shift is from ${formatTime(shift.starts_at, timezoneIdentifier)} to ${formatTime(shift.ends_at, timezoneIdentifier)}.`,
+      location: null,
+    }
+  }
+  return {
+    message: intent === "caregiverNext"
+      ? "I can’t access information about the next shift."
+      : "I can’t confirm who is looking after you right now.",
+    detail: "I can ask a caregiver to help.",
+    location: null,
   }
 }
 
@@ -130,10 +199,48 @@ function residentPresentation(
     if (decision.intent === "today") {
       return { message: "Here’s today so far.", detail: null, location: null }
     }
+    if (decision.intent === "dateTime") {
+      return {
+        message: new Intl.DateTimeFormat("en-US", {
+          timeZone: timezoneIdentifier,
+          dateStyle: "full",
+          timeStyle: "short",
+        }).format(now),
+        detail: null,
+        location: null,
+      }
+    }
+    if (decision.intent === "nextEvent") {
+      const event = decision.selectedEvent!
+      return {
+        message: event.resident_summary,
+        detail: `It starts at ${formatTime(event.starts_at, timezoneIdentifier)}${event.location ? ` in the ${event.location.toLocaleLowerCase("en-US")}` : ""}.`,
+        location: event.location,
+      }
+    }
     const event = decision.selectedEvent!
     if (decision.intent === "breakfast" || decision.intent === "lunch" || decision.intent === "dinner") {
       const asksWhen = /\b(when|what\s+time)\b/i.test(question)
+      const asksWhetherCompleted = /\b(did\s+i|have\s+i|when\s+did|already)\b/i.test(question)
       const asksForDetails = !asksWhen && /\b(what|menu|food|eat|serving|having)\b/i.test(question)
+      const occurrenceTime = event.actual_occurrence_at ?? event.starts_at
+      if (event.completed && (asksWhen || asksWhetherCompleted)) {
+        return {
+          message: `Yes, you had ${decision.intent} at ${formatTime(occurrenceTime, timezoneIdentifier)}${event.location ? ` in the ${event.location.toLocaleLowerCase("en-US")}` : ""}.`,
+          detail: event.resident_detail,
+          location: event.location,
+        }
+      }
+      if (!event.completed && (asksWhen || asksWhetherCompleted)) {
+        const prefix = asksWhetherCompleted && new Date(event.starts_at) <= now
+          ? `I can’t confirm that you had ${decision.intent}. It was planned for`
+          : `${capitalize(decision.intent)} is planned for`
+        return {
+          message: `${prefix} ${formatTime(event.starts_at, timezoneIdentifier)}${event.location ? ` in the ${event.location.toLocaleLowerCase("en-US")}` : ""}.`,
+          detail: null,
+          location: event.location,
+        }
+      }
       if (asksForDetails) {
         const hasSpecificMealDetail = event.resident_detail !== null
           && !/part of your regular/i.test(event.resident_detail)
@@ -145,32 +252,65 @@ function residentPresentation(
           location: event.location,
         }
       }
-      if (asksWhen || decision.intent !== "dinner") {
-        return {
-          message: event.resident_summary,
-          detail: event.location ? `It is planned in the ${event.location.toLocaleLowerCase("en-US")}.` : null,
-          location: event.location,
-        }
-      }
-    }
-    if (decision.intent === "dinner") {
-      if (!event.completed && new Date(event.starts_at) > now) {
-        return {
-          message: `Not yet. Dinner is planned for ${formatTime(event.starts_at, timezoneIdentifier)}${event.location ? ` in the ${event.location.toLocaleLowerCase("en-US")}` : ""}.`,
-          detail: null,
-          location: event.location,
-        }
-      }
       return {
-        message: `Yes, you had dinner at ${formatTime(event.starts_at, timezoneIdentifier)}${event.location ? ` in the ${event.location.toLocaleLowerCase("en-US")}` : ""}.`,
+        message: event.completed
+          ? `You had ${decision.intent} at ${formatTime(occurrenceTime, timezoneIdentifier)}.`
+          : `${capitalize(decision.intent)} is planned for ${formatTime(event.starts_at, timezoneIdentifier)}.`,
         detail: event.resident_detail,
         location: event.location,
       }
     }
     if (decision.intent === "wake" || decision.intent === "call" || decision.intent === "medication") {
+      const occurrenceTime = event.actual_occurrence_at ?? event.starts_at
+      if (!event.completed && decision.intent === "call") {
+        return {
+          message: `A call is planned for ${formatTime(event.starts_at, timezoneIdentifier)}.`,
+          detail: event.resident_summary,
+          location: event.location,
+        }
+      }
+      if (!event.completed && decision.intent === "medication") {
+        return {
+          message: `Your medicine is planned for ${formatTime(event.starts_at, timezoneIdentifier)}, but I don’t have a completed medication record yet.`,
+          detail: "I can ask a caregiver to check.",
+          location: event.location,
+        }
+      }
+      if (event.completed && decision.intent === "call") {
+        return {
+          message: `The call happened at ${formatTime(occurrenceTime, timezoneIdentifier)}.`,
+          detail: event.resident_detail ?? event.resident_summary,
+          location: event.location,
+        }
+      }
       return {
         message: event.resident_summary,
         detail: event.resident_detail,
+        location: event.location,
+      }
+    }
+    if (decision.intent === "personalItem") {
+      return {
+        message: `The latest confirmed note says ${event.resident_summary} This was recorded at ${formatTime(event.starts_at, timezoneIdentifier)}, so it may have been moved.`,
+        detail: event.resident_detail,
+        location: event.location,
+      }
+    }
+    if (decision.intent === "personLocation") {
+      return {
+        message: event.resident_summary,
+        detail: event.resident_detail,
+        location: event.location,
+      }
+    }
+    if (["activity", "appointment", "dailyCare", "sleep", "visit"].includes(decision.intent)) {
+      const occurrenceTime = event.actual_occurrence_at ?? event.starts_at
+      const label = lifecycleLabel(decision.intent)
+      return {
+        message: event.completed
+          ? `${label.completed} ${formatTime(occurrenceTime, timezoneIdentifier)}.`
+          : `${label.planned} ${formatTime(event.starts_at, timezoneIdentifier)}.`,
+        detail: event.resident_detail ?? event.resident_summary,
         location: event.location,
       }
     }
@@ -192,6 +332,20 @@ function residentPresentation(
     return {
       message: "I can’t safely answer a health question, but I can ask a caregiver to help.",
       detail: null,
+      location: null,
+    }
+  }
+  if (decision.intent === "hydration") {
+    return {
+      message: "I’ll ask a caregiver to help you with a drink.",
+      detail: "A caregiver can check what you need and whether there are any fluid instructions.",
+      location: null,
+    }
+  }
+  if (decision.intent === "nextEvent") {
+    return {
+      message: "I don’t have another confirmed event to show you right now.",
+      detail: "I can ask someone to check what is planned next.",
       location: null,
     }
   }
@@ -239,6 +393,41 @@ function residentPresentation(
       location: null,
     }
   }
+  if (decision.intent === "appointment") {
+    return {
+      message: "I don’t have a confirmed appointment time.",
+      detail: "I can ask someone to check.",
+      location: null,
+    }
+  }
+  if (decision.intent === "personalItem") {
+    return {
+      message: "I’m not sure where that item is.",
+      detail: "I’ll ask someone to help look.",
+      location: null,
+    }
+  }
+  if (decision.intent === "sleep") {
+    return {
+      message: "I don’t have a confirmed sleep record for last night.",
+      detail: "I can ask someone to check.",
+      location: null,
+    }
+  }
+  if (decision.intent === "dailyCare") {
+    return {
+      message: "I don’t have a confirmed care record for that.",
+      detail: "I can ask a caregiver to check.",
+      location: null,
+    }
+  }
+  if (decision.intent === "personLocation") {
+    return {
+      message: "I’m not sure where that person is right now.",
+      detail: "I can ask a caregiver to check.",
+      location: null,
+    }
+  }
   return {
     message: "I can’t confirm that yet. I can ask someone for you.",
     detail: null,
@@ -252,6 +441,20 @@ function formatTime(value: string, timezoneIdentifier: string): string {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(value))
+}
+
+function capitalize(value: string): string {
+  return value.charAt(0).toLocaleUpperCase("en-US") + value.slice(1)
+}
+
+function lifecycleLabel(intent: string): { planned: string; completed: string } {
+  switch (intent) {
+    case "appointment": return { planned: "Your appointment is planned for", completed: "You attended your appointment at" }
+    case "visit": return { planned: "The visit is planned for", completed: "The visit happened at" }
+    case "dailyCare": return { planned: "Your care is planned for", completed: "Your care was completed at" }
+    case "sleep": return { planned: "The sleep check is planned for", completed: "The sleep record was completed at" }
+    default: return { planned: "The activity is planned for", completed: "You did the activity at" }
+  }
 }
 
 async function persistDecision(

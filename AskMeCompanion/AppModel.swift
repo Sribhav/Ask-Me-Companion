@@ -143,15 +143,19 @@ final class AppModel {
 
     enum ResidentState: Equatable {
         case idle
+        case followUp
         case capturing
         case resolving(String)
         case answer(ResidentAnswer)
+        case conversation(ConversationTurnResponse)
         case today
         case waiting(HelpRequestStatus)
         case failure(ResidentFailure)
     }
 
     let service: any CompanionService
+    let conversationCoordinator: ConversationCoordinator?
+    let notificationDeliveryMode: NotificationDeliveryMode
     var authenticationState: AuthenticationState
     var signInEmail = ""
     var signInPassword = ""
@@ -178,6 +182,7 @@ final class AppModel {
     var notificationRegistrationState: NotificationRegistrationState = .idle
     var facts: [CareFact] = []
     var residentSafeFacts: [CareFact] = []
+    var upcomingShifts: [CaregiverShift] = []
     var confirmationReviewIssues: [ConfirmationReviewIssue] = []
     var decisionHistory: [StaffDecisionHistoryItem] = []
     var unresolvedDecisions: [StaffDecisionHistoryItem] = []
@@ -206,7 +211,12 @@ final class AppModel {
     var eventPhotoUploadState: EventPhotoUploadState = .idle
     var photoConsentState: PhotoConsentState = .idle
     var isPhotoConsentEnabled = false
+    var imageQuestionConsentState: PhotoConsentState = .idle
+    var isImageQuestionConsentEnabled = false
+    var imageQuestionAuthorizationState: PhotoConsentState = .idle
+    var areImageQuestionsAuthorized = false
 
+    private let conversationSessionID = UUID()
     private var helpIdempotencyKey: UUID?
     private var activeRequestID: UUID?
     private var isHelpRequestInFlight = false
@@ -220,6 +230,12 @@ final class AppModel {
 
     var hasActiveHelpRequest: Bool {
         activeRequestID != nil
+    }
+
+    static func upcomingShifts(from shifts: [CaregiverShift], now: Date = Date()) -> [CaregiverShift] {
+        shifts
+            .filter { $0.endsAt > now && $0.endsAt > $0.startsAt }
+            .sorted { $0.startsAt < $1.startsAt }
     }
 
     var supportsDeviceAuthentication: Bool {
@@ -256,9 +272,28 @@ final class AppModel {
             && selectedAccessGrant?.capabilities.contains(.administerAccess) == true
     }
 
-    init(service: any CompanionService) {
+    var canAdministerImageQuestionConsent: Bool {
+        service is any ImageQuestionConsentAdministrationService
+            && selectedAccessGrant?.capabilities.contains(.administerAccess) == true
+    }
+
+    init(
+        service: any CompanionService,
+        notificationDeliveryMode: NotificationDeliveryMode = .inAppOnly
+    ) {
         self.service = service
+        self.conversationCoordinator = service is any ConversationService
+            ? ConversationCoordinator(
+                service: service,
+                conversationService: service as? any ConversationService
+            )
+            : nil
+        self.notificationDeliveryMode = notificationDeliveryMode
         authenticationState = service is any DeviceAuthenticationService ? .checking : .notRequired
+    }
+
+    var arePushNotificationsEnabled: Bool {
+        notificationDeliveryMode == .apns
     }
 
     func restoreAuthentication() {
@@ -422,14 +457,17 @@ final class AppModel {
         Task { [weak self] in
             guard let self else { return }
             do {
-                if let notificationService = service as? any NotificationEndpointService,
+                if arePushNotificationsEnabled,
+                   let notificationService = service as? any NotificationEndpointService,
                    let tokenData = CaregiverNotificationRegistration.shared.currentDeviceToken {
                     try? await notificationService.revokeNotificationEndpoint(
                         deviceToken: Self.deviceTokenString(tokenData)
                     )
                 }
                 try await authenticationService.deactivateAccount()
-                CaregiverNotificationRegistration.shared.unregister()
+                if arePushNotificationsEnabled {
+                    CaregiverNotificationRegistration.shared.unregister()
+                }
                 cancelResidentTasks()
                 snapshot = nil
                 clearCaregiverData()
@@ -442,7 +480,8 @@ final class AppModel {
 
     func signOut() {
         guard let authenticationService = service as? any DeviceAuthenticationService else { return }
-        if let notificationService = service as? any NotificationEndpointService,
+        if arePushNotificationsEnabled,
+           let notificationService = service as? any NotificationEndpointService,
            let tokenData = CaregiverNotificationRegistration.shared.currentDeviceToken {
             let token = Self.deviceTokenString(tokenData)
             Task { [weak self] in
@@ -457,7 +496,9 @@ final class AppModel {
     private func completeSignOut(using authenticationService: any DeviceAuthenticationService) {
         do {
             try authenticationService.signOut()
-            CaregiverNotificationRegistration.shared.unregister()
+            if arePushNotificationsEnabled {
+                CaregiverNotificationRegistration.shared.unregister()
+            }
             cancelResidentTasks()
             stopCaregiverLiveUpdates()
             snapshot = nil
@@ -511,6 +552,7 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 snapshot = loadedSnapshot
                 snapshotState = loadedSnapshot.timeline.isEmpty ? .empty : .ready
+                await loadImageQuestionAuthorization()
             } catch is CancellationError {
                 return
             } catch {
@@ -525,13 +567,13 @@ final class AppModel {
     }
 
     func beginCapturing() {
-        guard residentState == .idle else { return }
+        guard residentState == .idle || residentState == .followUp else { return }
         residentState = .capturing
     }
 
     func updateTranscript(_ transcript: String) {
         question = transcript
-        if residentState == .idle && !transcript.isEmpty {
+        if (residentState == .idle || residentState == .followUp) && !transcript.isEmpty {
             residentState = .capturing
         }
     }
@@ -554,12 +596,35 @@ final class AppModel {
         questionTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let answer = try await service.ask(trimmed)
-                guard !Task.isCancelled else { return }
-                residentState = .answer(answer)
-                if answer.nextAction == .askPerson,
-                   Self.shouldAutomaticallyEscalate(trimmed) {
-                    sendAutomaticHelpRequest(question: trimmed)
+                if let conversationCoordinator {
+                    let response = try await conversationCoordinator.send(
+                        utterance: trimmed,
+                        sessionID: conversationSessionID,
+                        residentTimeZoneIdentifier: TimeZone.current.identifier
+                    )
+                    guard !Task.isCancelled else { return }
+                    if response.intent == .todaySummary,
+                       response.queryPlan?.dateScope == .today {
+                        showToday()
+                        return
+                    }
+                    if let answer = response.residentAnswer {
+                        residentState = .answer(answer)
+                        if answer.nextAction == .askPerson,
+                           Self.shouldAutomaticallyEscalate(trimmed) {
+                            sendAutomaticHelpRequest(question: trimmed)
+                        }
+                    } else {
+                        residentState = .conversation(response)
+                    }
+                } else {
+                    let answer = try await service.ask(trimmed)
+                    guard !Task.isCancelled else { return }
+                    residentState = .answer(answer)
+                    if answer.nextAction == .askPerson,
+                       Self.shouldAutomaticallyEscalate(trimmed) {
+                        sendAutomaticHelpRequest(question: trimmed)
+                    }
                 }
             } catch is CancellationError {
                 return
@@ -570,6 +635,94 @@ final class AppModel {
                 residentState = .failure(failure)
             }
         }
+    }
+
+    func submitImageQuestion(_ jpegData: Data) {
+        guard residentState == .idle else { return }
+        questionTask?.cancel()
+        stopHelpPolling()
+        helpRequestTask?.cancel()
+        helpIdempotencyKey = nil
+        activeRequestID = nil
+        question = "What is this?"
+        residentState = .resolving(question)
+
+        questionTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let authorizationService = service as? any ImageQuestionAuthorizationService,
+                      try await authorizationService.imageQuestionsAuthorized() else {
+                    areImageQuestionsAuthorized = false
+                    imageQuestionAuthorizationState = .ready
+                    residentState = .answer(imageQuestionAnswer(
+                        text: "Image questions haven’t been authorized for you yet.",
+                        detail: "An administrator can record permission after checking with you or your authorized representative.",
+                        needsHuman: true
+                    ))
+                    return
+                }
+
+                let result = try await ImageQuestionAnalyzer.classify(jpegData: jpegData)
+                guard !Task.isCancelled else { return }
+                switch result {
+                case .identified(let label):
+                    residentState = .answer(imageQuestionAnswer(
+                        text: "This looks like \(label).",
+                        detail: "The picture was checked on this device and was not saved.",
+                        needsHuman: false
+                    ))
+                case .needsHuman(let message):
+                    residentState = .answer(imageQuestionAnswer(
+                        text: message,
+                        detail: "The picture was checked on this device and was not saved.",
+                        needsHuman: true
+                    ))
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                residentState = .answer(imageQuestionAnswer(
+                    text: "I couldn’t identify that picture safely.",
+                    detail: "I can ask a caregiver to look with you.",
+                    needsHuman: true
+                ))
+            }
+        }
+    }
+
+    private func loadImageQuestionAuthorization() async {
+        guard let authorizationService = service as? any ImageQuestionAuthorizationService else {
+            areImageQuestionsAuthorized = false
+            imageQuestionAuthorizationState = .idle
+            return
+        }
+        imageQuestionAuthorizationState = .loading
+        do {
+            areImageQuestionsAuthorized = try await authorizationService.imageQuestionsAuthorized()
+            imageQuestionAuthorizationState = .ready
+        } catch {
+            areImageQuestionsAuthorized = false
+            imageQuestionAuthorizationState = .failed
+        }
+    }
+
+    private func imageQuestionAnswer(
+        text: String,
+        detail: String,
+        needsHuman: Bool
+    ) -> ResidentAnswer {
+        ResidentAnswer(
+            decisionID: UUID(),
+            outcome: needsHuman ? .needsHuman : .confirmed,
+            residentText: text,
+            residentDetail: detail,
+            location: nil,
+            confirmationSource: nil,
+            confirmationTime: nil,
+            freshness: ServiceFreshness(dataAsOf: Date(), source: .local, isStale: false),
+            nextAction: needsHuman ? .askPerson : .none
+        )
     }
 
     func showToday() {
@@ -646,6 +799,21 @@ final class AppModel {
         activeRequestID = nil
         residentState = .idle
         loadResident()
+    }
+
+    func editCurrentQuestion() {
+        cancelResidentTasks()
+        helpIdempotencyKey = nil
+        activeRequestID = nil
+        residentState = .idle
+    }
+
+    func startFollowUp() {
+        cancelResidentTasks()
+        question = ""
+        helpIdempotencyKey = nil
+        activeRequestID = nil
+        residentState = .followUp
     }
 
     func retry(_ failure: ResidentFailure) {
@@ -725,6 +893,25 @@ final class AppModel {
         }
     }
 
+    private func refreshCaregiverData() {
+        guard let grant = selectedAccessGrant, grant.isActive() else {
+            loadCaregiver()
+            return
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await loadCaregiverData(for: grant)
+                caregiverLiveStatus = .live
+            } catch SupabaseServiceError.caregiverOperationUnavailable {
+                loadCaregiver()
+            } catch {
+                caregiverLiveStatus = .paused
+            }
+        }
+    }
+
     func selectCaregiverResident(_ grant: ResidentAccessGrant) {
         guard grant.isActive(),
               caregiverAccessContext?.grants.contains(where: { $0.id == grant.id }) == true,
@@ -756,6 +943,12 @@ final class AppModel {
         let loadedFacts = canViewFacts ? try await service.allFacts() : []
         facts = canManageFacts ? loadedFacts : []
         residentSafeFacts = Self.residentSafeFacts(from: loadedFacts)
+        if let shiftService = service as? any CaregiverShiftService {
+            let loadedShifts = try await shiftService.caregiverShifts()
+            upcomingShifts = Self.upcomingShifts(from: loadedShifts)
+        } else {
+            upcomingShifts = []
+        }
 
         if grant.capabilities.contains(.confirmInformation) {
             decisionHistory = try await service.decisionHistory()
@@ -793,9 +986,16 @@ final class AppModel {
 
         if grant.capabilities.contains(.administerAccess),
            let accessService = service as? any AccessAdministrationService {
-            managedAccess = try await accessService.managedResidentAccess()
-            accessInvitations = try await accessService.accessInvitations()
-            accessAdministrationState = .ready
+            accessAdministrationState = .loading
+            do {
+                managedAccess = try await accessService.managedResidentAccess()
+                accessInvitations = try await accessService.accessInvitations()
+                accessAdministrationState = .ready
+            } catch {
+                managedAccess = []
+                accessInvitations = []
+                accessAdministrationState = .failed
+            }
         } else {
             managedAccess = []
             accessInvitations = []
@@ -805,11 +1005,32 @@ final class AppModel {
         if grant.capabilities.contains(.administerAccess),
            let consentService = service as? any PhotoConsentAdministrationService {
             photoConsentState = .loading
-            isPhotoConsentEnabled = try await consentService.photoConsentEnabled()
-            photoConsentState = .ready
+            do {
+                isPhotoConsentEnabled = try await consentService.photoConsentEnabled()
+                photoConsentState = .ready
+            } catch {
+                isPhotoConsentEnabled = false
+                photoConsentState = .failed
+            }
         } else {
             isPhotoConsentEnabled = false
             photoConsentState = .idle
+        }
+
+
+        if grant.capabilities.contains(.administerAccess),
+           let consentService = service as? any ImageQuestionConsentAdministrationService {
+            imageQuestionConsentState = .loading
+            do {
+                isImageQuestionConsentEnabled = try await consentService.imageQuestionConsentEnabled()
+                imageQuestionConsentState = .ready
+            } catch {
+                isImageQuestionConsentEnabled = false
+                imageQuestionConsentState = .failed
+            }
+        } else {
+            isImageQuestionConsentEnabled = false
+            imageQuestionConsentState = .idle
         }
     }
 
@@ -910,6 +1131,22 @@ final class AppModel {
         }
     }
 
+    func setImageQuestionConsentEnabled(_ enabled: Bool) {
+        guard let consentService = service as? any ImageQuestionConsentAdministrationService,
+              canAdministerImageQuestionConsent,
+              imageQuestionConsentState != .saving else { return }
+        imageQuestionConsentState = .saving
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                isImageQuestionConsentEnabled = try await consentService.setImageQuestionConsentEnabled(enabled)
+                imageQuestionConsentState = .ready
+            } catch {
+                imageQuestionConsentState = .failed
+            }
+        }
+    }
+
     func setCaregiverAvailability(_ isAvailable: Bool) {
         guard selectedAccessGrant?.capabilities.contains(.manageHelpRequests) == true else { return }
         let previousValue = isCaregiverAvailable
@@ -925,7 +1162,8 @@ final class AppModel {
     }
 
     func requestCaregiverNotifications() {
-        guard service is any NotificationEndpointService,
+        guard arePushNotificationsEnabled,
+              service is any NotificationEndpointService,
               notificationRegistrationState != .requesting else { return }
         notificationRegistrationState = .requesting
         Task { [weak self] in
@@ -942,7 +1180,8 @@ final class AppModel {
     }
 
     func registerCaregiverDeviceToken(_ data: Data) {
-        guard authenticationState == .authenticated,
+        guard arePushNotificationsEnabled,
+              authenticationState == .authenticated,
               let notificationService = service as? any NotificationEndpointService,
               let bundleID = Bundle.main.bundleIdentifier else { return }
         let token = Self.deviceTokenString(data)
@@ -967,6 +1206,7 @@ final class AppModel {
     }
 
     func remoteNotificationRegistrationFailed() {
+        guard arePushNotificationsEnabled else { return }
         notificationRegistrationState = .failed
     }
 
@@ -1043,6 +1283,7 @@ final class AppModel {
         stopCaregiverLiveUpdates()
         facts = []
         residentSafeFacts = []
+        upcomingShifts = []
         decisionHistory = []
         unresolvedDecisions = []
         requests = []
@@ -1055,6 +1296,8 @@ final class AppModel {
         accessAdministrationState = .idle
         isPhotoConsentEnabled = false
         photoConsentState = .idle
+        isImageQuestionConsentEnabled = false
+        imageQuestionConsentState = .idle
         auditActorFilter = ""
         auditActionFilter = ""
         auditDateRange = .all
@@ -1152,7 +1395,7 @@ final class AppModel {
             do {
                 try await service.saveDraft(draft)
                 draftSaveState = .saved
-                loadCaregiver()
+                refreshCaregiverData()
             } catch DraftSaveError.conflict {
                 draftSaveState = .conflict
             } catch {
@@ -1270,7 +1513,7 @@ final class AppModel {
                     caregiver: caregiver
                 )
                 confirmationState = .published
-                loadCaregiver()
+                refreshCaregiverData()
             } catch ConfirmationError.conflict, ConfirmationError.invalidState {
                 confirmationState = .conflict
             } catch {
@@ -1298,7 +1541,7 @@ final class AppModel {
                     caregiver: caregiver
                 )
                 eventLifecycleState = .completed
-                loadCaregiver()
+                refreshCaregiverData()
             } catch EventLifecycleError.conflict, EventLifecycleError.invalidState {
                 eventLifecycleState = .conflict
             } catch {
@@ -1307,7 +1550,7 @@ final class AppModel {
         }
     }
 
-    func complete(_ fact: CareFact) {
+    func complete(_ fact: CareFact, actualOccurrenceAt: Date? = nil) {
         guard canConfirmInformation, fact.state == .confirmed, !fact.wasCompleted,
               eventLifecycleState != .updating else { return }
         eventLifecycleState = .updating
@@ -1317,10 +1560,11 @@ final class AppModel {
                 try await service.completeFact(
                     id: fact.id,
                     expectedRevision: fact.revision,
+                    actualOccurrenceAt: actualOccurrenceAt,
                     caregiver: caregiver
                 )
                 eventLifecycleState = .completed
-                loadCaregiver()
+                refreshCaregiverData()
             } catch EventLifecycleError.conflict, EventLifecycleError.invalidState {
                 eventLifecycleState = .conflict
             } catch {
@@ -1344,7 +1588,7 @@ final class AppModel {
             do {
                 try await service.uploadEventPhoto(eventID: fact.id, data: data, mimeType: mimeType)
                 eventPhotoUploadState = .uploaded
-                loadCaregiver()
+                refreshCaregiverData()
             } catch EventPhotoUploadError.consentRequired {
                 eventPhotoUploadState = .consentRequired
             } catch {
@@ -1448,11 +1692,34 @@ final class AppModel {
     static func isTodayOverviewQuestion(_ question: String) -> Bool {
         let normalized = question
             .lowercased()
+            .replacingOccurrences(of: "’", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalized.contains("today") else { return false }
+
+        let hasTodayScope = normalized.contains("today")
+            || normalized.contains("my day")
+            || normalized.contains("day so far")
+        guard hasTodayScope else { return false }
+
         return [
-            "what have i done", "what did i do", "done so far",
-            "today so far", "show me today"
+            "what happened today",
+            "what has happened today",
+            "what have i done",
+            "what did i do",
+            "what did i do today",
+            "what have i done today",
+            "done so far",
+            "today so far",
+            "show me today",
+            "show me my day",
+            "tell me about my day",
+            "how did my day go",
+            "what's for today",
+            "whats for today",
+            "what is for today",
+            "what do i have today",
+            "what's happening today",
+            "whats happening today",
+            "what is happening today"
         ].contains { normalized.contains($0) }
     }
 
